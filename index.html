@@ -6129,7 +6129,7 @@ function pwCommitProcess(){
   const planTotal=plan.reduce((a,b)=>a+b.want,0);
   const lines=plan.slice(0,15).map(x=>`  ${x.color} ${x.shape}  ${x.want.toFixed(2)} kg`).join('\n')
     +(plan.length>15?`\n  ...and ${plan.length-15} more`:'');
-  const grpNote=plan.some(x=>x.parties)?`Group: ${pwSizeGroup} (only these parties)\n\n`:'';
+  const grpNote=plan.some(x=>x.parties)?`Group: ${pwSizeGroupLabel()} (only these parties)\n\n`:'';
   if(!confirm(`Send to In Process:\n\n${grpNote}${lines}\n\nTOTAL: ${planTotal.toFixed(2)} kg across ${plan.length} item(s)`)) return;
   let moved=0, count=0;
   const failed=[], partial=[];
@@ -6262,16 +6262,21 @@ function pwRenderGroups(){
 }
 // ── Size Grid groups: same saved party groups, used as a filter on the Size Grid.
 // '' = all parties. Send to Process / undo then touch only that group's parties. ──
-let pwSizeGroup='';
+let pwSizeGroup=[];   // names of the ticked groups; empty = ALL parties
+function pwSizeGroupLabel(){ return pwSizeGroup.join(', '); }
 function pwSizeGroupSet(){
-  if(!pwSizeGroup) return null;
-  const g=pwGroups().find(x=>x.name===pwSizeGroup);
-  if(!g){ pwSizeGroup=''; return null; }   // group was deleted/renamed
-  return new Set(g.parties);
+  if(!pwSizeGroup.length) return null;
+  const gs=pwGroups();
+  pwSizeGroup=pwSizeGroup.filter(n=>gs.some(g=>g.name===n));   // drop deleted/renamed groups
+  if(!pwSizeGroup.length) return null;
+  const set=new Set();
+  gs.filter(g=>pwSizeGroup.includes(g.name)).forEach(g=>g.parties.forEach(p=>set.add(p)));
+  return set;
 }
+// Tap a group to show only its parties; tap it again (or All) to go back to all parties
 function pwSetSizeGroup(name){
   pwProcInputs={};   // staged qty is per-view; never carry it across a context change
-  pwSizeGroup = (pwSizeGroup===name) ? '' : name;
+  pwSizeGroup = pwSizeGroup.includes(name) ? [] : [name];
   renderProduction();
 }
 function pwRenderSizeGroups(){
@@ -6283,10 +6288,10 @@ function pwRenderSizeGroups(){
     el.innerHTML=ro?'':`<span style="width:1px;height:20px;background:#eee"></span><button onclick="gotoTab('catalog');setTimeout(()=>{const s=document.getElementById('grp-list');if(s)s.scrollIntoView({block:'center'});},100)" style="padding:5px 8px;border:0;background:none;font-size:11px;color:#6366f1;cursor:pointer;text-decoration:underline">+ Make party groups</button>`;
     return;
   }
-  const btn=(label,name,on,count,title)=>`<button onclick="${name===null?"pwSizeGroup='';pwProcInputs={};renderProduction()":`pwSetSizeGroup('${name.replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;')}')`}" title="${(title||'').replace(/"/g,'&quot;')}" style="padding:5px 10px;border:1.5px solid ${on?'#4338ca':'#c7d2fe'};border-radius:7px;background:${on?'#4338ca':'#eef2ff'};font-size:11px;font-weight:700;color:${on?'#fff':'#3730a3'};cursor:pointer">${label}${count!==undefined?` <span style="font-weight:400;opacity:.75">${count}</span>`:''}</button>`;
+  const btn=(label,name,on,count,title)=>`<button onclick="${name===null?"pwSizeGroup=[];pwProcInputs={};renderProduction()":`pwSetSizeGroup('${name.replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;')}')`}" title="${(title||'').replace(/"/g,'&quot;')}" style="padding:5px 10px;border:1.5px solid ${on?'#4338ca':'#c7d2fe'};border-radius:7px;background:${on?'#4338ca':'#eef2ff'};font-size:11px;font-weight:700;color:${on?'#fff':'#3730a3'};cursor:pointer">${label}${count!==undefined?` <span style="font-weight:400;opacity:.75">${count}</span>`:''}</button>`;
   el.innerHTML='<span style="width:1px;height:20px;background:#eee"></span><span style="font-size:11px;color:#888;font-weight:600">Groups:</span>'+
-    btn('All',null,!pwSizeGroup,undefined,'All parties')+
-    gs.map(g=>btn(g.name,g.name,pwSizeGroup===g.name,g.parties.length,g.parties.join(', '))).join('')+
+    btn('All',null,!pwSizeGroup.length,undefined,'All parties')+
+    gs.map(g=>btn(g.name,g.name,pwSizeGroup.includes(g.name),g.parties.length,g.parties.join(', '))).join('')+
     (ro?'':`<button onclick="gotoTab('catalog');setTimeout(()=>{const s=document.getElementById('grp-list');if(s)s.scrollIntoView({block:'center'});},100)" style="padding:5px 8px;border:0;background:none;font-size:11px;color:#6366f1;cursor:pointer;text-decoration:underline">Edit groups</button>`);
 }
 // ── Date filter for Pending Work: 'till' = all pending as of today (normal),
@@ -6477,7 +6482,7 @@ function pwCancelOldSelected(){
 }
 function pwClearFilters(){
   pwProcInputs={};   // staged qty is per-view; never carry it across a context change
-  pwSizeGroup='';
+  pwSizeGroup=[];
   ['pw-party-filter','pw-color-filter','pw-size-filter'].forEach(id=>{
     const el=document.getElementById(id); if(el)el.value='';
   });
@@ -6505,6 +6510,19 @@ function compiledSmallCard(r){
     <div style="font-weight:700;font-size:11px;border-bottom:1px solid #ccc;padding-bottom:2px;margin-bottom:1px">${r.key}${r.alias?'/'+r.alias:''}</div>
     ${body}
   </div>`;
+}
+// Name of the group being printed: Size Grid group chip, or the Party Grid group whose
+// parties exactly match the ticked ones. '' when no group is in use.
+function pwPrintGroupName(){
+  if(prodView==='shape') return pwSizeGroupSet()?pwSizeGroupLabel():'ALL';
+  if(prodView==='partygrid'){ const i=pwActiveGroup(); return i>=0?pwGroups()[i].name:''; }
+  return '';
+}
+function pwPrintHeader(dateStr){
+  // Group name on the same line as the date, e.g. "Mumbai   30Nov 2026"
+  const g=pwPrintGroupName();
+  const e=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  return `<div style="text-align:center;font-size:13px;font-weight:700;padding-bottom:3px;margin-bottom:7px;border-bottom:1.5px solid #333">${g?e(g)+'&nbsp;&nbsp;&nbsp;':''}${dateStr}</div>`;
 }
 function printPendingGrid(){
   const d=window._gridPrintData;
@@ -6568,7 +6586,7 @@ function printPendingGrid(){
       @page{size:A4;margin:6mm 0}
       .partycols{column-count:4;column-gap:8px}
     </style></head><body>
-      <div style="text-align:center;font-size:13px;font-weight:700;padding-bottom:3px;margin-bottom:7px;border-bottom:1.5px solid #333">${printDateStr}</div>
+      ${pwPrintHeader(printDateStr)}
       <div class="partycols">${cardsHtml}</div>
     </body></html>`;
     const win=window.open('','_blank','width=800,height=900');
@@ -6623,7 +6641,7 @@ function printPendingGrid(){
     table{width:100%;border-collapse:collapse;table-layout:fixed}
     tr{page-break-inside:avoid}
   </style></head><body>
-    <div style="text-align:center;font-size:13px;font-weight:700;padding-bottom:3px;margin-bottom:7px;border-bottom:1.5px solid #333">${gridDateStr}</div>
+    ${pwPrintHeader(gridDateStr)}
     <table><tbody>${trs}</tbody></table>
   </body></html>`;
   const win=window.open('','_blank','width=800,height=900');
@@ -6864,7 +6882,7 @@ function renderProductionInner(){
     });
   });
   // Save for A4 print (skip parties unchecked above, partygrid mode only)
-  const printTitle = (prodView==='color'?'Color-wise' : prodView==='shape'?'Size-wise' : 'Party-wise') + (sgSet?' · '+pwSizeGroup:'') + (pwMode==='compiled'?' (Compiled)':'') + (pwDateMode==='today'?' (Today)':pwDateMode==='date'?` (${pwCustomDate})`:'');  const printRows = rows.filter(([key])=>!(prodView==='partygrid'&&pwExcludedParties.has(key)));
+  const printTitle = (prodView==='color'?'Color-wise' : prodView==='shape'?'Size-wise' : 'Party-wise') + (sgSet?' · '+pwSizeGroupLabel():'') + (pwMode==='compiled'?' (Compiled)':'') + (pwDateMode==='today'?' (Today)':pwDateMode==='date'?` (${pwCustomDate})`:'');  const printRows = rows.filter(([key])=>!(prodView==='partygrid'&&pwExcludedParties.has(key)));
   window._gridPrintData={mode:printTitle,rows:printRows.map(([key,g])=>({
     key, alias:g.alias||'', total:g.total,
     items:g.items.map(i=>({label:i.plainLabel,net:i.net,proc:i.proc||0})),
@@ -6936,7 +6954,7 @@ function renderProductionInner(){
     ? (canEdit?'With labour now · <b>undo</b> pushes qty back to To Give':'With labour now · switch to Size Grid to undo')
     : (canEdit?'Type kg → <b>Send to Process</b> · spread across parties, oldest order first':'Switch to Size Grid to send qty to process');
   summary.innerHTML=
-    `<div style="font-size:11px;color:#888;margin-bottom:8px">${sgSet?`<b style="color:#4338ca">Group: ${pwSizeGroup}</b> · `:''}${rows.length} ${prodView==='color'?'color(s)':prodView==='shape'?'size(s)':'part'+(rows.length===1?'y':'ies')} · ${pwDateMode==='today'?"Only items with today's orders":pwDateMode==='date'?`Only items with orders on ${pwCustomDate}`:'Till date'} · ${hint}</div>`+
+    `<div style="font-size:11px;color:#888;margin-bottom:8px">${sgSet?`<b style="color:#4338ca">Group: ${pwSizeGroupLabel()}</b> · `:''}${rows.length} ${prodView==='color'?'color(s)':prodView==='shape'?'size(s)':'part'+(rows.length===1?'y':'ies')} · ${pwDateMode==='today'?"Only items with today's orders":pwDateMode==='date'?`Only items with orders on ${pwCustomDate}`:'Till date'} · ${hint}</div>`+
     `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(${prodView==='partygrid'?'200px':prodView==='shape'?'215px':'170px'},1fr));gap:6px">${cardHtml}</div>`;
 }
 
