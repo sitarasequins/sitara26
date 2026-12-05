@@ -7350,42 +7350,83 @@ function stkEnsureLocColors(){
   return changed;
 }
 // POS 80 mm roll: one sticker per 180 mm length, printed sideways (style C4: black only,
-// name + underlined location, circled bag total on the right). Thermal = no colours.
+// name + underlined location, circled bag total). Each sticker is DRAWN AS A PICTURE
+// (canvas) and printed as an image with the same page setup as the Pending Work POS
+// print, because thermal printer drivers can drop rotated text but print images reliably.
 function printStickersPOS(jobs){
   const esc=t=>String(t==null?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-  let pages='';
-  jobs.forEach(j=>{
-    const nm=esc(stkPrintName(j.party,j.location)), lc=j.location?esc(stkLocLabel(j.location)):'';
-    for(let i=1;i<=j.count;i++) pages+=`<div class="pg"><div class="st"><div class="col"><div class="z nm${lc?'':' solo'}"><span>${nm}</span></div>${lc?`<div class="z lc"><span>${lc}</span></div>`:''}</div><div class="z bg"><span class="ring" style="--d:${String(j.count).length}">${j.count}</span></div></div></div>`;
-  });
+  const list=[];
+  jobs.forEach(j=>{ const nm=stkPrintName(j.party,j.location), lc=j.location?stkLocLabel(j.location):'';
+    for(let i=1;i<=j.count;i++) list.push({nm,lc,n:j.count}); });
+  if(!list.length){ alert('Nothing to print'); return; }
   const name=jobs.length===1?esc(jobs[0].party):jobs.length+' parties';
-  const w=window.open('','_blank','width=520,height=800');
+  const w=window.open('','_blank','width=420,height=800,toolbar=0,menubar=0');
   if(!w){ alert('Popup blocked. Allow popups for this site and try again.'); return; }
   w.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>POS Stickers - '+name+'</title>'+
     '<style>@font-face{font-family:StkBlack;src:url(data:font/woff2;base64,'+STICKER_FONT_B64+') format("woff2");font-weight:400 900}'+
-    '@page{size:80mm 180mm;margin:0}*{margin:0;padding:0;box-sizing:border-box}'+
-    'body{font-family:StkBlack,"Arial Black",Impact,sans-serif;color:#000;font-weight:900}'+
-    '.pg{position:relative;width:80mm;height:180mm;overflow:hidden;page-break-after:always;break-after:page}.pg:last-child{page-break-after:auto;break-after:auto}'+
-    // the sticker is laid out flat (176 x 72 mm) and turned 90deg to run along the roll; 4 mm kept clear each side
-    '.st{position:absolute;left:0;top:0;width:176mm;height:72mm;transform-origin:0 0;transform:translate(76mm,2mm) rotate(90deg);display:flex;flex-direction:row;gap:3mm;padding:3mm 4mm}'+
-    '.col{flex:1 1 auto;display:flex;flex-direction:column;gap:2mm;min-width:0;min-height:0}'+
-    '.z{display:flex;align-items:center;justify-content:center;text-align:center;overflow:hidden;min-width:0;min-height:0;line-height:1.02}'+
-    '.z span{display:inline-block;white-space:normal;word-break:keep-all;overflow-wrap:normal}'+
-    '.nm{flex:0 0 64%}.nm.solo{flex:1 1 auto}.lc{flex:1 1 auto}.lc span{border-bottom:0.9mm solid #000;padding-bottom:0.5mm}.bg{flex:0 0 32%}'+
-    '.z span.ring{flex:none;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1;height:1.16em;width:calc(0.62em + 0.58em * var(--d,1));border:0.075em solid #000;border-radius:50%;padding-top:0.04em}'+
-    '@media screen{body{background:#eee}.pg{background:#fff;margin:10px auto}}'+
-    '</style></head><body>'+pages+
-    '<script>'+
-    'function fit(z,start){var sp=z.firstChild,f=start;sp.style.fontSize=f+"pt";'+
-    'while(f>6&&(sp.offsetWidth>z.clientWidth||sp.offsetHeight>z.clientHeight||z.scrollWidth>z.clientWidth)){f-=1;sp.style.fontSize=f+"pt";}}'+
-    'function go(){document.querySelectorAll(".pg").forEach(function(pg){'+
-    'pg.querySelectorAll(".nm").forEach(function(z){fit(z,130)});'+
-    'pg.querySelectorAll(".lc").forEach(function(z){fit(z,80)});'+
-    'pg.querySelectorAll(".bg").forEach(function(z){fit(z,220)});});'+
-    'setTimeout(function(){window.print();},300);}'+
-    '(document.fonts?document.fonts.ready:Promise.resolve()).then(go);<\/script>'+
-    '</body></html>');
+    '*{margin:0;padding:0;box-sizing:border-box}body{width:76mm;padding:0 2mm;font-family:Arial,sans-serif}'+
+    '#msg{font-size:12px;padding:6px 0}img{display:block;width:72mm;height:auto;page-break-after:always;break-after:page}img:last-child{page-break-after:auto;break-after:auto}'+
+    '@page{margin:0;size:80mm auto}@media print{#msg{display:none}}@media screen{body{background:#eee}img{background:#fff;margin:0 auto 8px}}'+
+    '</style></head><body><div id="msg">Preparing '+list.length+' sticker(s)…</div><div id="out"></div></body></html>');
   w.document.close();
+  const d=w.document, PX=10;                       // 10 px per mm
+  const W=176*PX, H=72*PX;                          // sticker laid flat: 176 x 72 mm
+  const FONT=sz=>'900 '+sz+'px StkBlack, "Arial Black", Arial, sans-serif';
+  // biggest font size at which the text (wrapped on spaces, never inside a word) fits the box
+  function fitText(ctx,txt,bw,bh,maxSz){
+    const words=String(txt).trim().split(/\s+/);
+    for(let sz=maxSz; sz>=12; sz-=4){
+      ctx.font=FONT(sz);
+      if(words.some(x=>ctx.measureText(x).width>bw)) continue;
+      const lines=[]; let cur='';
+      words.forEach(x=>{ const t=cur?cur+' '+x:x; if(ctx.measureText(t).width<=bw) cur=t; else { lines.push(cur); cur=x; } });
+      if(cur) lines.push(cur);
+      if(lines.length*sz*1.02<=bh) return {sz,lines};
+    }
+    ctx.font=FONT(12); return {sz:12,lines:[String(txt)]};
+  }
+  function drawLines(ctx,f,cx,cy,underline){
+    ctx.font=FONT(f.sz); ctx.textAlign='center'; ctx.textBaseline='middle';
+    const lh=f.sz*1.02, top=cy-lh*f.lines.length/2;
+    f.lines.forEach((ln,k)=>{
+      const y=top+lh*(k+0.5); ctx.fillText(ln,cx,y);
+      if(underline && k===f.lines.length-1){ const tw=ctx.measureText(ln).width, uy=y+f.sz*0.5+6;
+        ctx.fillRect(cx-tw/2,uy,tw,9); }
+    });
+  }
+  function drawSticker(s){
+    const c=d.createElement('canvas'); c.width=W; c.height=H;
+    const x=c.getContext('2d'); x.fillStyle='#fff'; x.fillRect(0,0,W,H); x.fillStyle='#000'; x.strokeStyle='#000';
+    const pad=36, gap=30, inW=W-2*pad, inH=H-2*pad;
+    const ringW=Math.round(inW*0.32), colW=inW-ringW-gap;
+    // circled bag total
+    const dg=String(s.n).length, rk=0.62+(dg>1?0.7:0.58)*dg, em=Math.min(inH/1.16, ringW/rk);
+    const rcx=pad+colW+gap+ringW/2, rcy=H/2, lw=em*0.075;
+    x.lineWidth=lw; x.beginPath(); x.ellipse(rcx,rcy,(em*rk-lw)/2,(em*1.16-lw)/2,0,0,Math.PI*2); x.stroke();
+    x.font=FONT(em); x.textAlign='center'; x.textBaseline='alphabetic';
+    const mt=x.measureText(String(s.n)); const asc=mt.actualBoundingBoxAscent||em*0.72, des=mt.actualBoundingBoxDescent||0;
+    x.fillText(String(s.n),rcx,rcy+(asc-des)/2);
+    // party name + underlined location
+    const ccx=pad+colW/2;
+    if(s.lc){
+      const nmH=inH*0.64, lcH=inH-nmH-20;
+      drawLines(x,fitText(x,s.nm,colW,nmH,300),ccx,pad+nmH/2,false);
+      drawLines(x,fitText(x,s.lc,colW,lcH-24,170),ccx,pad+nmH+20+(lcH-24)/2,true);
+    } else drawLines(x,fitText(x,s.nm,colW,inH,320),ccx,H/2,false);
+    // turn it to run along the roll (portrait 72 x 176 mm)
+    const r=d.createElement('canvas'); r.width=H; r.height=W;
+    const y=r.getContext('2d'); y.translate(H,0); y.rotate(Math.PI/2); y.drawImage(c,0,0);
+    return r.toDataURL('image/png');
+  }
+  const ready=(d.fonts&&d.fonts.load)?d.fonts.load(FONT(100)).catch(()=>{}):Promise.resolve();
+  ready.then(()=>{
+    const out=d.getElementById('out'); const imgs=[];
+    list.forEach(s=>{ const im=d.createElement('img'); im.src=drawSticker(s); out.appendChild(im); imgs.push(im); });
+    d.getElementById('msg').textContent=list.length+' sticker(s) ready';
+    Promise.all(imgs.map(im=>im.complete?1:new Promise(r=>{im.onload=r;im.onerror=r;}))).then(()=>{
+      w.focus(); setTimeout(()=>w.print(),300);
+    });
+  });
 }
 function printStickerSheets(jobs){
   if(STK_PAPERS[stkPaperKey()].pos) return printStickersPOS(jobs);
