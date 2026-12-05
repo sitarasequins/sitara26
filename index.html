@@ -1037,7 +1037,7 @@ tr:hover td{background:#f8faff}
         <button class="btn btn-sm" onclick="printSelectedStickers()" style="background:#1a1a1a;color:#fff;border-color:#1a1a1a">🖨 Print Stickers</button>
         <label style="font-size:12px;color:#555;display:flex;align-items:center;gap:5px">Paper
           <select id="stk-paper" onchange="stkSetPaper(this.value)" style="padding:4px 6px;border:1px solid #ddd;border-radius:6px;font-size:12px">
-            <option value="letter">Letter (8.5×11 in)</option><option value="a4">A4</option>
+            <option value="letter">Letter (8.5×11 in)</option><option value="a4">A4</option><option value="pos80">POS 80 mm roll (1 per sticker)</option>
           </select></label>
         <button class="btn btn-sm" onclick="closeModal('modal-stickers')">Close</button>
         <span id="stk-summary" style="font-size:12px;color:#666;margin-left:auto"></span>
@@ -7226,7 +7226,14 @@ function stkStickerName(name,loc){
 // Optional per-party sticker name (e.g. "Akhil" for "Akhil Seelampur"). Used on stickers only;
 // the party name itself (invoices, Tally export) never changes.
 function stkPartyObj(name){ const pt=String(name||'').trim().toLowerCase(); return parties.find(x=>x.name.trim().toLowerCase()===pt); }
-function stkPrintName(party,loc){ const p=stkPartyObj(party); return (p&&p.stkName)?p.stkName:stkStickerName(party,loc); }
+// Fixed sticker names (stickers only; party name, invoices and Tally export are not touched).
+// Add more as  'full party name in small letters':'Sticker Name'
+const STK_FIXED_NAMES={'akhil seelampur':'Akhil','sg mumbai':'SG'};
+function stkPrintName(party,loc){
+  const p=stkPartyObj(party); if(p&&p.stkName) return p.stkName;   // ✏️ name set in the sticker window wins
+  const fx=STK_FIXED_NAMES[String(party||'').trim().toLowerCase().replace(/\s+/g,' ')]; if(fx) return fx;
+  return stkStickerName(party,loc);
+}
 function stkEditName(party){
   if(window._monitorReadOnly) return;
   const p=stkPartyObj(party); if(!p){ alert('Party "'+party+'" is not in the Parties list.'); return; }
@@ -7238,7 +7245,7 @@ function stkEditName(party){
   saveAll(); renderStickerList(); showSaveToast('Sticker name saved');
 }
 // Paper for stickers (remembered on this device). Landscape, 4 stickers per sheet.
-const STK_PAPERS={letter:{w:279.4,h:215.9,page:'letter landscape',label:'Letter'},a4:{w:297,h:210,page:'A4 landscape',label:'A4'}};
+const STK_PAPERS={letter:{w:279.4,h:215.9,page:'letter landscape',label:'Letter'},a4:{w:297,h:210,page:'A4 landscape',label:'A4'},pos80:{pos:true,label:'POS 80 mm'}};
 function stkPaperKey(){ let k='letter'; try{ k=localStorage.getItem('stkPaper')||'letter'; }catch(e){} return STK_PAPERS[k]?k:'letter'; }
 function stkSetPaper(k){ try{ localStorage.setItem('stkPaper',k); }catch(e){} updateStickerSummary(); }
 function openStickerModal(){
@@ -7299,7 +7306,7 @@ function updateStickerSummary(){
   const el=document.getElementById('stk-summary'); if(!el) return;
   const jobs=getSelectedStickerJobs();
   const total=jobs.reduce((s,j)=>s+j.count,0);
-  el.textContent=jobs.length?`${jobs.length} invoice(s) · ${total} sticker(s) · ${Math.ceil(total/4)} ${STK_PAPERS[stkPaperKey()].label} sheet(s)`:'Tick invoices to print';
+  el.textContent=jobs.length?`${jobs.length} invoice(s) · ${total} sticker(s) · ${STK_PAPERS[stkPaperKey()].pos?'POS 80 mm roll':Math.ceil(total/4)+' '+STK_PAPERS[stkPaperKey()].label+' sheet(s)'}`:'Tick invoices to print';
 }
 function printSelectedStickers(){
   const jobs=getSelectedStickerJobs();
@@ -7342,7 +7349,46 @@ function stkEnsureLocColors(){
   });
   return changed;
 }
+// POS 80 mm roll: one sticker per 180 mm length, printed sideways (style C4: black only,
+// name + underlined location, circled bag total on the right). Thermal = no colours.
+function printStickersPOS(jobs){
+  const esc=t=>String(t==null?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  let pages='';
+  jobs.forEach(j=>{
+    const nm=esc(stkPrintName(j.party,j.location)), lc=j.location?esc(stkLocLabel(j.location)):'';
+    for(let i=1;i<=j.count;i++) pages+=`<div class="pg"><div class="st"><div class="col"><div class="z nm${lc?'':' solo'}"><span>${nm}</span></div>${lc?`<div class="z lc"><span>${lc}</span></div>`:''}</div><div class="z bg"><span class="ring" style="--d:${String(j.count).length}">${j.count}</span></div></div></div>`;
+  });
+  const name=jobs.length===1?esc(jobs[0].party):jobs.length+' parties';
+  const w=window.open('','_blank','width=520,height=800');
+  if(!w){ alert('Popup blocked. Allow popups for this site and try again.'); return; }
+  w.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>POS Stickers - '+name+'</title>'+
+    '<style>@font-face{font-family:StkBlack;src:url(data:font/woff2;base64,'+STICKER_FONT_B64+') format("woff2");font-weight:400 900}'+
+    '@page{size:80mm 180mm;margin:0}*{margin:0;padding:0;box-sizing:border-box}'+
+    'body{font-family:StkBlack,"Arial Black",Impact,sans-serif;color:#000;font-weight:900}'+
+    '.pg{position:relative;width:80mm;height:180mm;overflow:hidden;page-break-after:always;break-after:page}.pg:last-child{page-break-after:auto;break-after:auto}'+
+    // the sticker is laid out flat (176 x 72 mm) and turned 90deg to run along the roll; 4 mm kept clear each side
+    '.st{position:absolute;left:0;top:0;width:176mm;height:72mm;transform-origin:0 0;transform:translate(76mm,2mm) rotate(90deg);display:flex;flex-direction:row;gap:3mm;padding:3mm 4mm}'+
+    '.col{flex:1 1 auto;display:flex;flex-direction:column;gap:2mm;min-width:0;min-height:0}'+
+    '.z{display:flex;align-items:center;justify-content:center;text-align:center;overflow:hidden;min-width:0;min-height:0;line-height:1.02}'+
+    '.z span{display:inline-block;white-space:normal;word-break:keep-all;overflow-wrap:normal}'+
+    '.nm{flex:0 0 64%}.nm.solo{flex:1 1 auto}.lc{flex:1 1 auto}.lc span{border-bottom:0.9mm solid #000;padding-bottom:0.5mm}.bg{flex:0 0 32%}'+
+    '.z span.ring{flex:none;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1;height:1.16em;width:calc(0.62em + 0.58em * var(--d,1));border:0.075em solid #000;border-radius:50%;padding-top:0.04em}'+
+    '@media screen{body{background:#eee}.pg{background:#fff;margin:10px auto}}'+
+    '</style></head><body>'+pages+
+    '<script>'+
+    'function fit(z,start){var sp=z.firstChild,f=start;sp.style.fontSize=f+"pt";'+
+    'while(f>6&&(sp.offsetWidth>z.clientWidth||sp.offsetHeight>z.clientHeight||z.scrollWidth>z.clientWidth)){f-=1;sp.style.fontSize=f+"pt";}}'+
+    'function go(){document.querySelectorAll(".pg").forEach(function(pg){'+
+    'pg.querySelectorAll(".nm").forEach(function(z){fit(z,130)});'+
+    'pg.querySelectorAll(".lc").forEach(function(z){fit(z,80)});'+
+    'pg.querySelectorAll(".bg").forEach(function(z){fit(z,220)});});'+
+    'setTimeout(function(){window.print();},300);}'+
+    '(document.fonts?document.fonts.ready:Promise.resolve()).then(go);<\/script>'+
+    '</body></html>');
+  w.document.close();
+}
 function printStickerSheets(jobs){
+  if(STK_PAPERS[stkPaperKey()].pos) return printStickersPOS(jobs);
   if(stkEnsureLocColors()){ saveAll(); renderParties(); }
   const esc=t=>String(t==null?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   const all=[];
