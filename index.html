@@ -4113,6 +4113,8 @@ function sh(){
   if(!S.suppliers) S.suppliers=[];
   if(!S.pos) S.pos=[];
   if(!S.master) S.master=[];
+  if(!Array.isArray(S.lam)) S.lam=[];          // lamination register
+  if(!S.lcounts||typeof S.lcounts!=='object') S.lcounts={};   // stage stock counts: 'raw|lam|film' + \u0001 + item
   S.purchases.forEach(p=>{ if(p.supplier && !S.suppliers.some(x=>x.name.toLowerCase()===p.supplier.toLowerCase())) S.suppliers.push({id:S.nextId++,name:p.supplier}); });
   S.purchases.forEach(p=>{ if(!p.items){ p.items=[{material:p.material,code:'',kg:parseFloat(p.kg)||0,rolls:null,rate:null}]; p.supplier=p.supplier||''; p.invNo=p.invNo||''; delete p.material; delete p.kg; } });
   if(!S.startDate) S.startDate=today(); if(!S.nextId) S.nextId=1;
@@ -4223,7 +4225,7 @@ function shMaterials(items){
     const sheetKg=lam*100/(100+per), filmKg=lam-sheetKg;
     const row=sheet[r.sheet]=sheet[r.sheet]||{seq:0,lam:0,kg:0,codes:{}};
     row.seq+=kg; row.lam+=lam; row.kg+=sheetKg; row.codes[r.code]=(row.codes[r.code]||0)+kg;
-    if(per>0) film[f.film]=(film[f.film]||0)+filmKg; else if(r.fam) noFilm[r.fam]=(noFilm[r.fam]||0)+kg; else noFilm['(no film family)']=(noFilm['(no film family)']||0)+kg;
+    if(per>0){ film[f.film]=(film[f.film]||0)+filmKg; row.films=row.films||{}; row.films[f.film]=(row.films[f.film]||0)+filmKg; } else if(r.fam) noFilm[r.fam]=(noFilm[r.fam]||0)+kg; else noFilm['(no film family)']=(noFilm['(no film family)']||0)+kg;
   });
   return {sheet,film,unmapped,noYield,noFilm,seq};
 }
@@ -4280,7 +4282,7 @@ function shCalc(){
 function shRecalc(){ shCache=null; }
 
 // ---------- screens ----------
-const SH_TABS=[['pending','Need'],['balance','Balance'],['po','PO'],['popend','Pending'],['purchases','Purchase'],['ready','Ready'],['map','Map'],['ratios','Ratios'],['master','Master']];
+const SH_TABS=[['pending','Need'],['balance','Balance'],['stock','Stock'],['po','PO'],['popend','Pending'],['purchases','Purchase'],['lam','Lamination'],['ready','Ready'],['map','Map'],['ratios','Ratios'],['master','Master']];
 function shSetTab(t){ shTab=t; shFilter=''; renderSheets(); }
 function shWarnings(){
   const S=sh(); const w=[];
@@ -4301,7 +4303,7 @@ function renderSheets(){
       <span class="sh-note">Live: ${orders.length} orders, ${invoices.length} invoices · last invoice ${shD(C.lastInv)}${S.updatedAt?' · sheets data saved '+shD(S.updatedAt.slice(0,10)):''}</span></div>
     ${shWarnings()}
     <div class="sh-tabs">${SH_TABS.map(([k,t])=>`<button class="sh-tab${shTab===k?' on':''}" onclick="shSetTab('${k}')">${t}</button>`).join('')}</div>
-    <div id="sh-view">${({pending:shVPending,balance:shVBalance,po:shVPO,popend:shVPOPending,purchases:shVPurchases,ready:shVReady,map:shVMap,ratios:shVRatios,master:shVMaster})[shTab]()}</div>`;
+    <div id="sh-view">${({pending:shVPending,balance:shVBalance,stock:shVStock,lam:shVLam,po:shVPO,popend:shVPOPending,purchases:shVPurchases,ready:shVReady,map:shVMap,ratios:shVRatios,master:shVMaster})[shTab]()}</div>`;
   if(window._monitorReadOnly) el.querySelectorAll('#sh-view input:not(#sh-flt), #sh-view select, #sh-view button, .sh-bar button').forEach(b=>{ b.disabled=true; b.style.opacity='0.5'; });
 }
 function shFilterBox(ph){ return `<input id="sh-flt" placeholder="🔍 ${ph}" value="${shEsc(shFilter)}" oninput="shFilter=this.value;clearTimeout(window._shft);window._shft=setTimeout(()=>{renderSheets();const i=document.getElementById('sh-flt');i.focus();i.setSelectionRange(i.value.length,i.value.length);},250)" style="width:220px">`; }
@@ -4321,6 +4323,7 @@ function shBuyCell(need,st,od){
 }
 function shStockOf(mats,m){ const v=mats[m]; if(!v) return 0; return Math.max(0, v.count?v.stock:(v.bought-v.used)); }
 function shVPending(){
+  if(sh().lamStart) return shVPendingStaged();
   const C=shCalc(); const r=C.pending; const q=shFilter.trim().toUpperCase(); const {mats}=shMovement();
   let rows=Object.entries(r.sheet).sort((a,b)=>b[1].kg-a[1].kg);
   if(q) rows=rows.filter(([s,v])=>s.includes(q)||Object.keys(v.codes).some(c=>c.toUpperCase().includes(q)));
@@ -4894,6 +4897,202 @@ function shAddMap(){
   if(Object.keys(S.map).some(x=>shCode(x)===shCode(k))){ err.textContent=k+' is already in the list. Change its sheet code in the table below.'; return; }
   S.map[k]={sheet:shSheet(sheet)}; if(fam&&!/^(OG|DD|TG)\d/.test(k)) S.map[k].fam=fam;
   saveSheets(); renderSheets();
+}
+// ---------- LAMINATION register + stage stock (un-laminated sheet / laminated sheet / film) ----------
+// Sheet goes to labour in rolls and comes back laminated, weighed in kg. Sheet used and film used
+// are worked out from the laminated kg with the film ratio in Ratios (sheet + film = laminated).
+let shLamDate=null, shLamLab='';
+function shFilmNames(){ const S=sh(); return [...new Set(shFams().map(f=>S.films[f]&&S.films[f].film).filter(Boolean))]; }
+function shFilmPer(film){ const S=sh(); for(const f of shFams()){ const x=S.films[f]; if(x&&x.film===film&&parseFloat(x.per100)>0) return parseFloat(x.per100); } return 0; }
+function shFilmForSheet(sheet){ // the film normally used on this sheet (from Map families)
+  const S=sh(); const cnt={}; const t=shSheet(sheet); if(!t) return '';
+  Object.entries(S.map).forEach(([k,v])=>{ if(!v||shSheet(v.sheet)!==t) return;
+    const fam=v.fam||((k.toUpperCase().match(/^(OG|DD|TG)\s*\d/)||[])[1]||''); const fl=fam&&S.films[fam]&&S.films[fam].film; if(fl) cnt[fl]=(cnt[fl]||0)+1; });
+  const b=Object.entries(cnt).sort((a,b)=>b[1]-a[1])[0]; return b?b[0]:'';
+}
+function shLamSplit(kg,film){ const per=film?shFilmPer(film):0; const sk=kg*100/(100+per); return {sheetKg:sk, filmKg:kg-sk}; }
+function shSheetMaterials(){ const f=new Set(shFilmNames()); return shAllMaterials().filter(m=>!f.has(m)); }
+function shDayShift(d,n){ const x=new Date(d+'T12:00:00'); x.setDate(x.getDate()+n); return x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0')+'-'+String(x.getDate()).padStart(2,'0'); }
+
+function shVLam(){
+  const S=sh(); if(!shLamDate) shLamDate=today(); const d=shLamDate;
+  const day=S.lam.filter(r=>r.date===d).sort((a,b)=>a.id-b.id);
+  const labours=[...new Set(S.lam.map(r=>r.labour).filter(Boolean))].sort();
+  const films=shFilmNames(), fset=new Set(films);
+  // sheet received in the 10 days up to this date (fresh goods are laminated first)
+  const since=shDayShift(d,-10), rec={};
+  S.purchases.forEach(p=>{ if(!(p.date>=since&&p.date<=d)) return; (p.items||[]).forEach(it=>{ if(!it.material||fset.has(it.material)) return;
+    const m=shSheet(it.material); const r=rec[m]=rec[m]||{rolls:0,kg:0,date:''}; r.rolls+=parseFloat(it.rolls)||0; r.kg+=parseFloat(it.kg)||0; if(p.date>r.date) r.date=p.date; }); });
+  const chips=Object.entries(rec).sort((a,b)=>b[1].date.localeCompare(a[1].date)).slice(0,14).map(([m,r])=>{ const id=shEsc(m).replace(/'/g,'&#39;');
+    return `<span class="sh-pill" style="cursor:pointer;background:#dbeafe;color:#1e40af" onclick="shLamPick('${id}')">${shEsc(m)} · ${r.rolls?r.rolls+' rolls':shF2(r.kg)+' kg'} · ${shD(r.date)}</span>`; }).join('');
+  const T=day.reduce((a,r)=>({rolls:a.rolls+(parseFloat(r.rolls)||0),kg:a.kg+r.kg,sk:a.sk+r.sheetKg,fk:a.fk+r.filmKg}),{rolls:0,kg:0,sk:0,fk:0});
+  const byDate={}; S.lam.forEach(r=>{ const x=byDate[r.date]=byDate[r.date]||{rolls:0,kg:0,sk:0,fk:0,n:0}; x.rolls+=parseFloat(r.rolls)||0; x.kg+=r.kg; x.sk+=r.sheetKg; x.fk+=r.filmKg; x.n++; });
+  const days=Object.entries(byDate).sort((a,b)=>b[0].localeCompare(a[0])).slice(0,20);
+  return `<div class="sh-info">Lamination register. Enter what each labour laminated: sheet, rolls and sheet kg given, and the laminated kg received back. With sheet kg typed: sheet used = sheet kg, film used = laminated − sheet kg. Without it, both are worked out from the film ratio in Ratios.</div>
+  <div class="sh-card"><b>Add lamination</b>
+    <div class="sh-bar"><span>Date</span><input type="date" value="${d}" onchange="shLamDate=this.value||today();renderSheets()"></div>
+    ${chips?`<div class="sh-note" style="margin:2px 0 4px">Sheet received in the last 10 days (tap to fill):</div><div>${chips}</div>`:''}
+    <div class="sh-bar">
+      <input id="shl-lab" list="shl-dll" placeholder="Labour" value="${shEsc(shLamLab)}" style="width:130px"><datalist id="shl-dll">${labours.map(x=>`<option value="${shEsc(x)}">`).join('')}</datalist>
+      <input id="shl-sheet" list="shl-dls" placeholder="Sheet (e.g. 162 R)" style="width:160px" onchange="shLamFilm()"><datalist id="shl-dls">${shSheetMaterials().map(x=>`<option value="${shEsc(x)}">`).join('')}</datalist>
+      <input id="shl-rolls" class="sh-num" type="number" min="0" step="1" placeholder="Rolls" style="width:80px">
+      <input id="shl-skg" class="sh-num" type="number" min="0" step="0.01" placeholder="Sheet kg" style="width:100px" oninput="shLamPreview()">
+      <select id="shl-film" onchange="shLamPreview()"><option value="">No film</option>${films.map(f=>`<option value="${shEsc(f)}">${shEsc(f)}</option>`).join('')}</select>
+      <input id="shl-kg" class="sh-num" type="number" min="0" step="0.01" placeholder="Laminated kg" style="width:110px" oninput="shLamPreview()" onkeydown="if(event.key==='Enter')shLamAdd()">
+      <button class="btn btn-sm btn-primary" onclick="shLamAdd()">Add</button>
+      <span class="sh-note" id="shl-prev"></span></div>
+    <div class="sh-note" id="shl-err" style="color:#b91c1c"></div></div>
+  <div class="sh-card"><b>Laminated on ${shD(d)}</b>
+    <div class="sh-scroll"><table class="sh-table" style="margin-top:8px">
+    <tr><th>Labour</th><th>Sheet</th><th class="n">Rolls</th><th>Film</th><th class="n">Laminated kg</th><th class="n">Sheet used</th><th class="n">Film used</th><th></th></tr>
+    ${day.map(r=>`<tr><td>${shEsc(r.labour||'')}</td><td><b>${shEsc(r.sheet)}</b></td><td class="n">${r.rolls||''}</td><td>${shEsc(r.film||'—')}</td><td class="n">${shF2(r.kg)}</td><td class="n">${shF2(r.sheetKg)}${r.givenKg?'':'<div class="sh-note">by ratio</div>'}</td><td class="n">${shF2(r.filmKg)}${r.givenKg?'':'<div class="sh-note">by ratio</div>'}</td>
+      <td><button class="btn btn-sm btn-danger" onclick="shLamDel(${r.id})">✕</button></td></tr>`).join('')||'<tr><td colspan="8" class="sh-muted">Nothing entered for this date.</td></tr>'}
+    ${day.length?`<tr class="tot"><td>Day total</td><td></td><td class="n">${T.rolls||''}</td><td></td><td class="n">${shF2(T.kg)}</td><td class="n">${shF2(T.sk)}</td><td class="n">${shF2(T.fk)}</td><td></td></tr>`:''}
+    </table></div></div>
+  ${days.length?`<div class="sh-card"><b>Earlier days</b>
+    <table class="sh-table" style="margin-top:8px;max-width:720px"><tr><th>Date</th><th class="n">Entries</th><th class="n">Rolls</th><th class="n">Laminated kg</th><th class="n">Sheet used</th><th class="n">Film used</th></tr>
+    ${days.map(([dt,x])=>`<tr style="cursor:pointer${dt===d?';background:#eff6ff':''}" onclick="shLamDate='${dt}';renderSheets()"><td>${shD(dt)}</td><td class="n">${x.n}</td><td class="n">${x.rolls||''}</td><td class="n">${shF2(x.kg)}</td><td class="n">${shF2(x.sk)}</td><td class="n">${shF2(x.fk)}</td></tr>`).join('')}</table></div>`:''}`;
+}
+function shLamPick(m){ const i=document.getElementById('shl-sheet'); if(!i) return; i.value=m; shLamFilm(); const r=document.getElementById('shl-rolls'); if(r) r.focus(); }
+function shLamFilm(){ const i=document.getElementById('shl-sheet'), f=document.getElementById('shl-film'); if(!i||!f) return; const fl=shFilmForSheet(i.value); if(fl) f.value=fl; shLamPreview(); }
+function shLamPreview(){
+  const kg=parseFloat((document.getElementById('shl-kg')||{}).value), film=(document.getElementById('shl-film')||{}).value||'', el=document.getElementById('shl-prev'); if(!el) return;
+  const skg=parseFloat((document.getElementById('shl-skg')||{}).value);
+  if(!(kg>0)){ el.textContent=''; return; }
+  if(skg>0){ el.textContent='= '+shF2(skg)+' kg sheet + '+shF2(Math.max(0,kg-skg))+' kg film (actual)'+(kg<skg?' · laminated is less than sheet given':''); return; }
+  const x=shLamSplit(kg,film); el.textContent='= '+shF2(x.sheetKg)+' kg sheet + '+shF2(x.filmKg)+' kg film'+(film&&!shFilmPer(film)?' (no ratio set for this film in Ratios)':'');
+}
+function shLamAdd(){
+  if(window._monitorReadOnly) return;
+  const S=sh(); const g=id=>document.getElementById(id); const err=g('shl-err');
+  const labour=g('shl-lab').value.trim(), sheet=shSheet(g('shl-sheet').value), rolls=parseFloat(g('shl-rolls').value), film=g('shl-film').value, kg=parseFloat(g('shl-kg').value), skg=parseFloat(g('shl-skg').value);
+  if(!sheet){ err.textContent='Type or pick the sheet.'; return; }
+  if(!(kg>0)){ err.textContent='Type the laminated kg received.'; return; }
+  // sheet kg given typed → actual: sheet used = given, film used = laminated − given; else split by the Ratios film ratio
+  const x=skg>0?{sheetKg:skg,filmKg:Math.max(0,kg-skg)}:shLamSplit(kg,film);
+  S.lam.push({id:S.nextId++, date:shLamDate||today(), labour, sheet, rolls:rolls>0?rolls:null, givenKg:skg>0?skg:null, film, kg, sheetKg:Math.round(x.sheetKg*1000)/1000, filmKg:Math.round(x.filmKg*1000)/1000});
+  shLamLab=labour; saveSheets('Lamination saved'); renderSheets();
+  const s2=document.getElementById('shl-sheet'); if(s2) s2.focus();
+}
+function shLamDel(id){
+  if(window._monitorReadOnly) return; const S=sh(); const r=S.lam.find(x=>x.id===id); if(!r) return;
+  if(!confirm('Delete this lamination entry?\n'+(r.labour?r.labour+' · ':'')+r.sheet+' · '+shF2(r.kg)+' kg')) return;
+  S.lam=S.lam.filter(x=>x.id!==id); saveSheets('Lamination entry deleted'); renderSheets();
+}
+
+// stage stock from the start date (or each item's own count date):
+//   un-laminated sheet = count + purchases − sheet used in lamination
+//   laminated sheet    = count + laminated kg − laminated kg used by sales (invoices through the cutting ratio)
+//   film               = count + purchases − film used in lamination
+// Dates are counted from the count date itself (a count is the stock before that day's work).
+function shStageStock(){
+  const S=sh(); const st=S.lamStart; if(!st) return null;
+  if(shCache&&shCache.stage) return shCache.stage;
+  const out={raw:{},lam:{},film:{}};
+  const G=(k,m)=>out[k][m]=out[k][m]||{inn:0,out:0,count:null,from:st};
+  Object.entries(S.lcounts).forEach(([key,c])=>{ const [k,m]=key.split('\u0001'); if(!out[k]) return; const r=G(k,m); r.count=c; r.from=c.date; });
+  const from=(k,m)=>out[k][m]?out[k][m].from:st;
+  const fset=new Set(shFilmNames());
+  shLines().forEach(p=>{ if(!p.material) return; const isF=fset.has(p.material); const k=isF?'film':'raw', m=isF?p.material:shSheet(p.material);
+    if(p.date>=from(k,m)) G(k,m).inn+=p.kg; });
+  S.lam.forEach(r=>{ const m=shSheet(r.sheet);
+    if(r.date>=from('raw',m)) G('raw',m).out+=r.sheetKg||0;
+    if(r.date>=from('lam',m)) G('lam',m).inn+=r.kg||0;
+    if(r.film&&r.filmKg>0&&r.date>=from('film',r.film)) G('film',r.film).out+=r.filmKg; });
+  shBuildLookup();
+  const dates=new Set([st]); Object.values(out.lam).forEach(r=>dates.add(r.from));
+  const used={}; dates.forEach(d=>{ const u={}; Object.entries(shMaterials(shUsedItems(d,false)).sheet).forEach(([m,v])=>{ const k=shSheet(m); u[k]=(u[k]||0)+v.lam; }); used[d]=u; });
+  Object.keys(used[st]).forEach(m=>G('lam',m));
+  Object.entries(out.lam).forEach(([m,r])=>{ r.out+=(used[r.from]||{})[m]||0; });
+  ['raw','lam','film'].forEach(k=>Object.values(out[k]).forEach(r=>{ r.stock=(r.count?r.count.kg:0)+r.inn-r.out; }));
+  shCache=shCache||{}; shCache.stage=out; return out;
+}
+function shStageOf(R,k,m){ const r=R&&R[k][k==='film'?m:shSheet(m)]; return r?Math.max(0,r.stock):0; }
+const SH_STAGES=[['raw','Un-laminated sheet','Purchased','Laminated'],['lam','Laminated sheet','Laminated','Used by sales'],['film','Film','Purchased','Used in lamination']];
+function shVStock(){
+  const S=sh();
+  if(!S.lamStart) return `<div class="sh-info">Stock split into <b>un-laminated sheet</b>, <b>laminated sheet</b> and <b>film</b>, using the Lamination register. Pick the day you start, then enter opening counts (what is already in stock on that day) for each sheet and film — one item at a time is fine. Until you start, Need works exactly as before.</div>
+    <div class="sh-card"><b>Start stock tracking</b><div class="sh-bar"><span>Start date</span><input type="date" id="shs-start" value="${today()}"><button class="btn btn-sm btn-primary" onclick="shStockStart()">Start</button></div></div>`;
+  const R=shStageStock(); const q=shFilter.trim().toUpperCase();
+  const sheets=shSheetMaterials(), films=shFilmNames();
+  const sec=([k,title,inL,outL])=>{
+    let rows=Object.entries(R[k]).filter(([m,r])=>r.count||Math.abs(r.inn)>0.004||Math.abs(r.out)>0.004);
+    if(q) rows=rows.filter(([m])=>m.toUpperCase().includes(q));
+    rows.sort((a,b)=>(a[1].stock<0?-1:0)-(b[1].stock<0?-1:0)||a[0].localeCompare(b[0],undefined,{numeric:true}));
+    const tot=rows.reduce((a,[m,r])=>a+Math.max(0,r.stock),0);
+    return `<div class="sh-card"><b>${title}</b> <span class="sh-note">· ${rows.length} item(s) · ${shF2(tot)} kg in stock</span>
+    <div class="sh-scroll"><table class="sh-table" style="margin-top:8px"><tr><th>Item</th><th class="n">Count</th><th class="n">+ ${inL}</th><th class="n">− ${outL}</th><th class="n">Stock now</th><th></th></tr>
+    ${rows.map(([m,r])=>{ const id=shEsc(m).replace(/'/g,'&#39;'); return `<tr><td><b>${shEsc(m)}</b></td>
+      <td class="n">${r.count?`${shF2(r.count.kg)} <span class="sh-note">on ${shD(r.count.date)}</span>`:'<span class="sh-muted">not counted</span>'}</td>
+      <td class="n">${shF2(r.inn)}</td><td class="n">${shF2(r.out)}</td>
+      <td class="n">${r.stock<0?`<b class="sh-neg">${shF2(r.stock)}</b><div class="sh-note" style="color:#b91c1c">old stock not counted</div>`:`<b>${shF2(r.stock)}</b>`}</td>
+      <td style="white-space:nowrap"><button class="btn btn-sm" onclick="shStageCount('${k}','${id}')">${r.count?'Recount':'Count'}</button>${r.count?` <button class="btn btn-sm btn-danger" onclick="shStageClear('${k}','${id}')">✕</button>`:''}</td></tr>`; }).join('')||'<tr><td colspan="6" class="sh-muted">Nothing yet.</td></tr>'}
+    </table></div></div>`;
+  };
+  return `<div class="sh-info">From <b>${shD(S.lamStart)}</b>: un-laminated sheet = count + purchases − sheet used in Lamination · laminated sheet = count + Lamination − used by sales (invoices through the cutting ratio) · film = count + purchases − film used in Lamination. A count is the stock <b>before</b> that day's work. Minus means stock was there that was never counted — enter a count for it.</div>
+  <div class="sh-card"><b>Enter a count</b>
+    <div class="sh-bar"><select id="shs-kind" onchange="document.getElementById('shs-item').setAttribute('list',this.value==='film'?'shs-dlf':'shs-dls')">${SH_STAGES.map(([k,t])=>`<option value="${k}">${t}</option>`).join('')}</select>
+      <input id="shs-item" list="shs-dls" placeholder="Sheet or film" style="width:170px">
+      <datalist id="shs-dls">${sheets.map(x=>`<option value="${shEsc(x)}">`).join('')}</datalist><datalist id="shs-dlf">${films.map(x=>`<option value="${shEsc(x)}">`).join('')}</datalist>
+      <input id="shs-kg" class="sh-num" type="number" min="0" step="0.01" placeholder="kg">
+      <input type="date" id="shs-date" value="${today()}">
+      <button class="btn btn-sm btn-primary" onclick="shStageAdd()">Save count</button></div>
+    <div class="sh-note" id="shs-err" style="color:#b91c1c"></div>
+    <div class="sh-bar">${shFilterBox('Sheet or film')}<span class="sh-note">Start date</span><input type="date" value="${S.lamStart}" onchange="if(this.value&&confirm('Change the stock start date to '+this.value+'?')){sh().lamStart=this.value;saveSheets();renderSheets();}else this.value='${S.lamStart}'"></div></div>
+  ${SH_STAGES.map(sec).join('')}`;
+}
+function shStockStart(){
+  if(window._monitorReadOnly) return; const d=document.getElementById('shs-start').value;
+  if(!/^20\d\d-\d\d-\d\d$/.test(d)){ alert('Pick a start date.'); return; }
+  if(!confirm('Start stock tracking from '+d+'?\nNeed will then use laminated stock first, then un-laminated sheet.')) return;
+  sh().lamStart=d; saveSheets('Stock tracking started'); renderSheets();
+}
+function shStageKey(k,m){ return k+'\u0001'+(k==='film'?m:shSheet(m)); }
+function shStageAdd(){
+  if(window._monitorReadOnly) return; const g=id=>document.getElementById(id); const err=g('shs-err');
+  const k=g('shs-kind').value, raw=g('shs-item').value.trim(), kg=parseFloat(g('shs-kg').value), d=g('shs-date').value;
+  if(!raw){ err.textContent='Type the sheet or film.'; return; }
+  if(!(kg>=0)||g('shs-kg').value===''){ err.textContent='Type the counted kg (0 or more).'; return; }
+  if(!/^20\d\d-\d\d-\d\d$/.test(d)){ err.textContent='Pick the count date.'; return; }
+  const m=k==='film'?raw:shSheet(raw);
+  if(k==='film'&&!shFilmNames().includes(m)&&!confirm('"'+m+'" is not a film in Ratios. Save anyway?')) return;
+  sh().lcounts[shStageKey(k,m)]={kg,date:d}; saveSheets('Count saved'); renderSheets();
+}
+function shStageCount(k,m){
+  if(window._monitorReadOnly) return; const S=sh(); const key=shStageKey(k,m); const c=S.lcounts[key];
+  const t=SH_STAGES.find(x=>x[0]===k)[1];
+  const kg=prompt(t+' — counted kg of "'+m+'":', c?c.kg:''); if(kg===null) return; const v=parseFloat(kg); if(!(v>=0)){ alert('Type a number, 0 or more.'); return; }
+  const d=prompt('Date of this count (YYYY-MM-DD) — stock before that day\'s work:', today()); if(d===null) return;
+  if(!/^20\d\d-\d\d-\d\d$/.test(d)){ alert('Date must look like 2026-12-05.'); return; }
+  S.lcounts[key]={kg:v,date:d}; saveSheets('Count saved'); renderSheets();
+}
+function shStageClear(k,m){ if(window._monitorReadOnly) return; if(confirm('Remove the count for "'+m+'"?')){ delete sh().lcounts[shStageKey(k,m)]; saveSheets(); renderSheets(); } }
+
+// Need, once stock tracking has started: pending → laminated kg needed; laminated stock first,
+// then the rest needs un-laminated sheet + film; raw / film stock and open POs, then To buy.
+function shVPendingStaged(){
+  const C=shCalc(); const r=C.pending; const q=shFilter.trim().toUpperCase(); const R=shStageStock();
+  let rows=Object.entries(r.sheet).sort((a,b)=>b[1].kg-a[1].kg);
+  if(q) rows=rows.filter(([s,v])=>s.includes(q)||Object.keys(v.codes).some(c=>c.toUpperCase().includes(q)));
+  const OR=shOrderedBySheet(); const ordOf=m=>OR[shSheet(m)]||0;
+  const filmNeed={};
+  const calc=([s,v])=>{ const ls=shStageOf(R,'lam',s); const short=Math.max(0,v.lam-ls); const fr=v.lam>0?short/v.lam:0;
+    const need=v.kg*fr, raw=shStageOf(R,'raw',s), od=ordOf(s);
+    return {ls,short,need,raw,od,buy:shBuyQty(need,raw,od),fr}; };
+  Object.entries(r.sheet).forEach(e=>{ const x=calc(e); Object.entries(e[1].films||{}).forEach(([f,k])=>{ filmNeed[f]=(filmNeed[f]||0)+k*x.fr; }); });
+  const T=rows.reduce((a,e)=>{ const x=calc(e); return {seq:a.seq+e[1].seq,lam:a.lam+e[1].lam,ls:a.ls+Math.min(x.ls,e[1].lam),need:a.need+x.need,raw:a.raw+x.raw,od:a.od+x.od,buy:a.buy+x.buy}; },{seq:0,lam:0,ls:0,need:0,raw:0,od:0,buy:0});
+  const films=Object.entries(filmNeed).filter(([f,k])=>k>0.004).sort((a,b)=>b[1]-a[1]);
+  return `<div class="sh-info">Pending orders (same pending rule as Pending Work) → laminated sheet needed. <b>Laminated stock is used first</b>; only the rest needs un-laminated sheet and film. Stock comes from the Stock tab (from ${shD(sh().lamStart)}).${C.readyUsed>0?` <b>${shF2(C.readyUsed)} kg</b> of pending is covered by counted ready sequins and is left out.`:''}</div>
+  <div class="sh-card"><div class="sh-bar" style="margin-top:0">${shFilterBox('Sheet or colour code')}<span class="sh-note">${rows.length} sheet(s)</span></div>
+  <div class="sh-scroll"><table class="sh-table">
+    <tr><th>Sheet</th><th>For colours (pending kg)</th><th class="n">Pending sequins kg</th><th class="n">Laminated kg needed</th><th class="n">Laminated stock</th><th class="n">Sheet kg needed</th><th class="n">Un-laminated stock</th><th class="n">Ordered</th><th class="n">To buy</th></tr>
+    ${rows.map(e=>{ const [s,v]=e, x=calc(e); return `<tr><td><b>${shEsc(s)}</b></td><td>${Object.entries(v.codes).sort((a,b)=>b[1]-a[1]).map(([c,k])=>`<span class="sh-pill">${shEsc(c)} ${shF2(k)}</span>`).join('')}</td><td class="n">${shF2(v.seq)}</td><td class="n">${shF2(v.lam)}</td><td class="n">${shF2(x.ls)}</td><td class="n">${shF2(x.need)}</td><td class="n">${shF2(x.raw)}</td>${shOrdCell(x.od)}${shBuyCell(x.need,x.raw,x.od)}</tr>`; }).join('')}
+    <tr class="tot"><td>Total</td><td></td><td class="n">${shF2(T.seq)}</td><td class="n">${shF2(T.lam)}</td><td class="n">${shF2(T.ls)}</td><td class="n">${shF2(T.need)}</td><td class="n">${shF2(T.raw)}</td><td class="n" style="color:#1d4ed8">${shF2(T.od)}</td><td class="n">${shF2(T.buy)}</td></tr>
+  </table></div></div>
+  <div class="sh-card"><b>Film needed</b> <span class="sh-note">· only for sheet not yet laminated</span>
+    <table class="sh-table" style="margin-top:8px;max-width:620px"><tr><th>Film</th><th class="n">Kg needed</th><th class="n">In stock</th><th class="n">Ordered</th><th class="n">To buy</th></tr>
+    ${films.map(([f,k])=>{ const st=shStageOf(R,'film',f), od=ordOf(f); return `<tr><td>${shEsc(f)}</td><td class="n">${shF2(k)}</td><td class="n">${shF2(st)}</td>${shOrdCell(od)}${shBuyCell(k,st,od)}</tr>`; }).join('')||'<tr><td colspan="5" class="sh-muted">No film needed.</td></tr>'}</table></div>
+  ${shUnmappedHtml(r.unmapped)}`;
 }
 function shVRatios(){
   const S=sh();
@@ -7357,7 +7556,7 @@ function printStickersPOS(jobs){
   const esc=t=>String(t==null?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   const list=[];
   jobs.forEach(j=>{ const nm=stkPrintName(j.party,j.location), lc=j.location?stkLocLabel(j.location):'';
-    for(let i=1;i<=j.count;i++) list.push({nm,lc,n:j.count}); });
+    for(let i=1;i<=j.count;i++) list.push({nm,lc,n:j.count,first:i===1}); });
   if(!list.length){ alert('Nothing to print'); return; }
   const name=jobs.length===1?esc(jobs[0].party):jobs.length+' parties';
   const w=window.open('','_blank','width=420,height=800,toolbar=0,menubar=0');
@@ -7369,6 +7568,9 @@ function printStickersPOS(jobs){
     // a dotted cut line with ~5 mm on each side separates the stickers
     '#msg{font-size:12px;padding:6px 0}img{display:block;width:72mm;height:auto;page-break-inside:avoid;break-inside:avoid}'+
     '.cut{height:10mm;display:flex;align-items:center}.cut:before{content:"";flex:1;border-top:0.4mm dashed #000}'+
+    // each party starts a new page, so the printer cuts after every party
+    '.party{page-break-after:always;break-after:page}.party:last-child{page-break-after:auto;break-after:auto}'+
+    '@media screen{.party{border-bottom:3px solid #c00;padding-bottom:6px;margin-bottom:10px}}'+
     '@page{margin:0;size:80mm auto}@media print{#msg{display:none}}@media screen{body{background:#eee}img{background:#fff;margin:0 auto 8px}}'+
     '</style></head><body><div id="msg">Preparing '+list.length+' sticker(s)…</div><div id="out"></div></body></html>');
   w.document.close();
@@ -7426,10 +7628,11 @@ function printStickersPOS(jobs){
   }
   const ready=(d.fonts&&d.fonts.load)?d.fonts.load(FONT(100)).catch(()=>{}):Promise.resolve();
   ready.then(()=>{
-    const out=d.getElementById('out'); const imgs=[];
-    list.forEach((s,k)=>{
-      if(k){ const cl=d.createElement('div'); cl.className='cut'; out.appendChild(cl); }
-      const im=d.createElement('img'); im.src=drawSticker(s); out.appendChild(im); imgs.push(im); });
+    const out=d.getElementById('out'); const imgs=[]; let box=null;
+    list.forEach(s=>{
+      if(s.first){ box=d.createElement('div'); box.className='party'; out.appendChild(box); }   // new party → new page (auto-cut)
+      else { const cl=d.createElement('div'); cl.className='cut'; box.appendChild(cl); }
+      const im=d.createElement('img'); im.src=drawSticker(s); box.appendChild(im); imgs.push(im); });
     d.getElementById('msg').textContent=list.length+' sticker(s) ready';
     Promise.all(imgs.map(im=>im.complete?1:new Promise(r=>{im.onload=r;im.onerror=r;}))).then(()=>{
       w.focus(); setTimeout(()=>w.print(),300);
