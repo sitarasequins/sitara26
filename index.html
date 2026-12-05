@@ -7365,7 +7365,10 @@ function printStickersPOS(jobs){
   w.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>POS Stickers - '+name+'</title>'+
     '<style>@font-face{font-family:StkBlack;src:url(data:font/woff2;base64,'+STICKER_FONT_B64+') format("woff2");font-weight:400 900}'+
     '*{margin:0;padding:0;box-sizing:border-box}body{width:76mm;padding:0 2mm;font-family:Arial,sans-serif}'+
-    '#msg{font-size:12px;padding:6px 0}img{display:block;width:72mm;height:auto;page-break-after:always;break-after:page}img:last-child{page-break-after:auto;break-after:auto}'+
+    // one continuous strip (no page per sticker: the printer fed ~30 mm blank around every page);
+    // a dotted cut line with ~5 mm on each side separates the stickers
+    '#msg{font-size:12px;padding:6px 0}img{display:block;width:72mm;height:auto;page-break-inside:avoid;break-inside:avoid}'+
+    '.cut{height:10mm;display:flex;align-items:center}.cut:before{content:"";flex:1;border-top:0.4mm dashed #000}'+
     '@page{margin:0;size:80mm auto}@media print{#msg{display:none}}@media screen{body{background:#eee}img{background:#fff;margin:0 auto 8px}}'+
     '</style></head><body><div id="msg">Preparing '+list.length+' sticker(s)…</div><div id="out"></div></body></html>');
   w.document.close();
@@ -7397,22 +7400,25 @@ function printStickersPOS(jobs){
   function drawSticker(s){
     const c=d.createElement('canvas'); c.width=W; c.height=H;
     const x=c.getContext('2d'); x.fillStyle='#fff'; x.fillRect(0,0,W,H); x.fillStyle='#000'; x.strokeStyle='#000';
-    const pad=36, gap=30, inW=W-2*pad, inH=H-2*pad;
-    const ringW=Math.round(inW*0.32), colW=inW-ringW-gap;
+    // edges (10 px = 1 mm): top as before, bottom almost none (the printer keeps its own
+    // unprintable edge there), small ends; everything else is used by the text and circle
+    const padT=30, padB=6, padX=18, gap=24, inW=W-2*padX, inH=H-padT-padB, midY=padT+inH/2;
+    const dg=String(s.n).length, rk=0.62+(dg>1?0.7:0.58)*dg;
+    const ringW=Math.round(Math.min(inW*0.34, inH/1.16*rk)), colW=inW-ringW-gap;
     // circled bag total
-    const dg=String(s.n).length, rk=0.62+(dg>1?0.7:0.58)*dg, em=Math.min(inH/1.16, ringW/rk);
-    const rcx=pad+colW+gap+ringW/2, rcy=H/2, lw=em*0.075;
+    const em=Math.min(inH/1.16, ringW/rk);
+    const rcx=padX+colW+gap+ringW/2, rcy=midY, lw=em*0.075;
     x.lineWidth=lw; x.beginPath(); x.ellipse(rcx,rcy,(em*rk-lw)/2,(em*1.16-lw)/2,0,0,Math.PI*2); x.stroke();
     x.font=FONT(em); x.textAlign='center'; x.textBaseline='alphabetic';
     const mt=x.measureText(String(s.n)); const asc=mt.actualBoundingBoxAscent||em*0.72, des=mt.actualBoundingBoxDescent||0;
     x.fillText(String(s.n),rcx,rcy+(asc-des)/2);
-    // party name + underlined location
-    const ccx=pad+colW/2;
+    // party name + underlined location (underline sits right on the bottom edge area)
+    const ccx=padX+colW/2;
     if(s.lc){
-      const nmH=inH*0.64, lcH=inH-nmH-20;
-      drawLines(x,fitText(x,s.nm,colW,nmH,300),ccx,pad+nmH/2,false);
-      drawLines(x,fitText(x,s.lc,colW,lcH-24,170),ccx,pad+nmH+20+(lcH-24)/2,true);
-    } else drawLines(x,fitText(x,s.nm,colW,inH,320),ccx,H/2,false);
+      const nmH=inH*0.6, lcH=inH-nmH-14;
+      drawLines(x,fitText(x,s.nm,colW,nmH,340),ccx,padT+nmH/2,false);
+      drawLines(x,fitText(x,s.lc,colW,lcH-18,220),ccx,padT+nmH+14+(lcH-18)/2,true);
+    } else drawLines(x,fitText(x,s.nm,colW,inH,360),ccx,midY,false);
     // turn it to run along the roll (portrait 72 x 176 mm)
     const r=d.createElement('canvas'); r.width=H; r.height=W;
     const y=r.getContext('2d'); y.translate(H,0); y.rotate(Math.PI/2); y.drawImage(c,0,0);
@@ -7421,7 +7427,9 @@ function printStickersPOS(jobs){
   const ready=(d.fonts&&d.fonts.load)?d.fonts.load(FONT(100)).catch(()=>{}):Promise.resolve();
   ready.then(()=>{
     const out=d.getElementById('out'); const imgs=[];
-    list.forEach(s=>{ const im=d.createElement('img'); im.src=drawSticker(s); out.appendChild(im); imgs.push(im); });
+    list.forEach((s,k)=>{
+      if(k){ const cl=d.createElement('div'); cl.className='cut'; out.appendChild(cl); }
+      const im=d.createElement('img'); im.src=drawSticker(s); out.appendChild(im); imgs.push(im); });
     d.getElementById('msg').textContent=list.length+' sticker(s) ready';
     Promise.all(imgs.map(im=>im.complete?1:new Promise(r=>{im.onload=r;im.onerror=r;}))).then(()=>{
       w.focus(); setTimeout(()=>w.print(),300);
