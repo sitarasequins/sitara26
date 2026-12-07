@@ -7505,7 +7505,7 @@ function updateStickerSummary(){
   const el=document.getElementById('stk-summary'); if(!el) return;
   const jobs=getSelectedStickerJobs();
   const total=jobs.reduce((s,j)=>s+j.count,0);
-  el.textContent=jobs.length?`${jobs.length} invoice(s) · ${total} sticker(s) · ${STK_PAPERS[stkPaperKey()].pos?'POS 80 mm roll':Math.ceil(total/4)+' '+STK_PAPERS[stkPaperKey()].label+' sheet(s)'}`:'Tick invoices to print';
+  el.textContent=jobs.length?`${jobs.length} invoice(s) · ${total} sticker(s) · ${STK_PAPERS[stkPaperKey()].pos?'POS 80 mm roll':Math.ceil(total/5)+' '+STK_PAPERS[stkPaperKey()].label+' sheet(s)'}`:'Tick invoices to print';
 }
 function printSelectedStickers(){
   const jobs=getSelectedStickerJobs();
@@ -7639,8 +7639,48 @@ function printStickersPOS(jobs){
     });
   });
 }
+// Letter / A4: 5 stickers per page as full-width strips (same design as the POS sticker):
+// party name, location in CAPITALS (thicker, underlined) and the circled bag total. All black.
+function printStickerStrips(jobs){
+  const esc=t=>String(t==null?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const P=STK_PAPERS[stkPaperKey()], PW=P.h, PH=P.w;          // portrait
+  const PER=5, rh=((PH-1-10)/PER).toFixed(2);                    // 5 mm kept clear top and bottom
+  const all=[];
+  jobs.forEach(j=>{ const nm=esc(stkPrintName(j.party,j.location)), lc=j.location?esc(stkLocLabel(j.location).toUpperCase()):'';
+    for(let i=1;i<=j.count;i++) all.push(`<div class="st"><div class="col"><div class="z nm${lc?'':' solo'}"><span>${nm}</span></div>${lc?`<div class="z lc"><span>${lc}</span></div>`:''}</div><div class="z bg"><span class="ring" style="--d:${String(j.count).length}">${j.count}</span></div></div>`); });
+  let pages=''; for(let i=0;i<all.length;i+=PER) pages+='<div class="sheet">'+all.slice(i,i+PER).join('')+'</div>';
+  const name=jobs.length===1?esc(jobs[0].party):jobs.length+' parties';
+  const w=window.open('','_blank','width=900,height=1000');
+  if(!w){ alert('Popup blocked. Allow popups for this site and try again.'); return; }
+  w.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Stickers - '+name+'</title>'+
+    '<style>@font-face{font-family:StkBlack;src:url(data:font/woff2;base64,'+STICKER_FONT_B64+') format("woff2");font-weight:400 900}'+
+    '@page{size:'+P.page.replace(/\s*landscape/i,'')+';margin:0}*{margin:0;padding:0;box-sizing:border-box}'+
+    'body{font-family:StkBlack,"Arial Black",Impact,sans-serif;color:#000;font-weight:900;-webkit-print-color-adjust:exact;print-color-adjust:exact}'+
+    '.sheet{width:'+PW+'mm;height:'+(PH-1)+'mm;padding:5mm 0;overflow:hidden;page-break-after:always;break-after:page}.sheet:last-child{page-break-after:auto;break-after:auto}'+
+    '.st{height:'+rh+'mm;display:flex;gap:4mm;padding:3mm 8mm;border-bottom:0.3mm dotted #888;overflow:hidden}.st:last-child{border-bottom:0}'+
+    '.col{flex:1 1 auto;display:flex;flex-direction:column;gap:1.5mm;min-width:0;min-height:0}'+
+    '.z{display:flex;align-items:center;justify-content:center;text-align:center;overflow:hidden;min-width:0;min-height:0;line-height:1.02}'+
+    '.z span{display:inline-block;white-space:normal;word-break:keep-all;overflow-wrap:normal}'+
+    '.nm{flex:0 0 55%}.nm.solo{flex:1 1 auto}.lc{flex:1 1 auto}'+
+    '.lc span{letter-spacing:.03em;-webkit-text-stroke:0.035em #000;paint-order:stroke fill;border-bottom:1.2mm solid #000;padding-bottom:0.6mm}'+
+    '.bg{flex:0 0 30%}'+
+    '.z span.ring{flex:none;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1;height:1.16em;width:calc(0.62em + 0.66em * var(--d,1));border:0.075em solid #000;border-radius:50%;padding-top:0.04em}'+
+    '@media screen{body{background:#eee}.sheet{background:#fff;margin:10px auto}}'+
+    '</style></head><body>'+pages+
+    '<script>'+
+    'function fit(z,start){var sp=z.firstChild,f=start;sp.style.fontSize=f+"pt";'+
+    'while(f>6&&(sp.offsetWidth>z.clientWidth||sp.offsetHeight>z.clientHeight||z.scrollWidth>z.clientWidth)){f-=1;sp.style.fontSize=f+"pt";}}'+
+    'function go(){document.querySelectorAll(".nm").forEach(function(z){fit(z,150)});'+
+    'document.querySelectorAll(".lc").forEach(function(z){fit(z,110)});'+
+    'document.querySelectorAll(".bg").forEach(function(z){fit(z,260)});'+
+    'setTimeout(function(){window.print();},300);}'+
+    '(document.fonts?document.fonts.ready:Promise.resolve()).then(go);<\/script>'+
+    '</body></html>');
+  w.document.close();
+}
 function printStickerSheets(jobs){
   if(STK_PAPERS[stkPaperKey()].pos) return printStickersPOS(jobs);
+  return printStickerStrips(jobs);   // Letter / A4: 5 per page (old 4-per-sheet layout below is no longer used)
   if(stkEnsureLocColors()){ saveAll(); renderParties(); }
   const esc=t=>String(t==null?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   const all=[];
