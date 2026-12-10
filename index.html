@@ -3839,6 +3839,19 @@ function pwPartyFlags(){
   Object.values(f).forEach(x=>x.remarks.sort((a,b)=>a.date.localeCompare(b.date)));
   return f;
 }
+// colour||size -> [parties] for lines of open URGENT orders that still have a balance
+function pwUrgentItems(){
+  const u={};
+  orders.forEach(o=>{
+    if(o.status!=='Pending' || !o.urgent) return;
+    (o.items||[]).forEach(it=>{
+      if(it.cancelled) return;
+      if(!perOrderRemaining(o.party,it.color,it.shape).some(r=>r.oid===o.id && r.remaining>0.004)) return;
+      const k=it.color+'||'+it.shape; (u[k]=u[k]||[]).includes(o.party)||u[k].push(o.party);
+    });
+  });
+  return u;
+}
 function saveOrder(){
   const party=document.getElementById('f-party').value.trim();
   const items=getItems();
@@ -7204,11 +7217,21 @@ function renderProductionInner(){
       return c!==0?c:shapeSort(a.sortB||'',b.sortB||'');
     });
   });
+  // Size Grid: lines of open URGENT orders get a red mark and go first; those size cards go first
+  if(prodView==='shape'){
+    const U=pwUrgentItems();
+    rows.forEach(([,g])=>{
+      g.items.forEach(i=>{ let ps=U[i.color+'||'+i.shape]; if(ps&&sgSet) ps=ps.filter(p=>sgSet.has(p)); if(ps&&pwParty) ps=ps.filter(p=>p.toLowerCase().includes(pwParty)); i.urgent=!!(ps&&ps.length); i.urgentParties=i.urgent?ps:null; });
+      g.items.sort((a,b)=>(b.urgent?1:0)-(a.urgent?1:0));
+      g.urgent=g.items.some(i=>i.urgent);
+    });
+    rows.sort((a,b)=>(b[1].urgent?1:0)-(a[1].urgent?1:0));
+  }
   // Save for A4 print (skip parties unchecked above, partygrid mode only)
   const printTitle = (prodView==='color'?'Color-wise' : prodView==='shape'?'Size-wise' : 'Party-wise') + (sgSet?' · '+pwSizeGroupLabel():'') + (pwMode==='compiled'?' (Compiled)':'') + (pwDateMode==='today'?' (Today)':pwDateMode==='date'?` (${pwCustomDate})`:'');  const printRows = rows.filter(([key])=>!(prodView==='partygrid'&&pwExcludedParties.has(key)));
   window._gridPrintData={mode:printTitle,rows:printRows.map(([key,g])=>({
-    key: (pFlags[key]&&pFlags[key].urgent) ? key+' — URGENT' : key, alias:g.alias||'', total:g.total,
-    items:g.items.map(i=>({label:i.plainLabel,net:i.net,proc:i.proc||0})),
+    key: ((pFlags[key]&&pFlags[key].urgent)||g.urgent) ? key+' — URGENT' : key, alias:g.alias||'', total:g.total,
+    items:g.items.map(i=>({label:i.plainLabel+(i.urgent?' ★URGENT':''),net:i.net,proc:i.proc||0})),
     procTotal:g.procTotal||0
   })), grandTotal:printRows.reduce((s,[,g])=>s+g.total,0),
       grandProc:printRows.reduce((s,[,g])=>s+(g.procTotal||0),0),
@@ -7239,7 +7262,7 @@ function renderProductionInner(){
             style="font-size:9.5px;color:#b45309;border:1px solid #fde68a;border-radius:4px;padding:1px 5px;background:#fff;cursor:pointer">undo</button>`;
         }
       }
-      return `<div style="font-size:11px;display:flex;justify-content:space-between;align-items:center;padding:1px 0;gap:6px"><span>${i.label}</span><span style="display:flex;align-items:center;gap:5px;flex:none">${amt}${ctrl}</span></div>`;
+      return `<div style="font-size:11px;display:flex;justify-content:space-between;align-items:center;padding:1px 0;gap:6px${i.urgent?';background:#fef2f2;margin:0 -9px;padding:1px 9px':''}"><span>${i.label}${i.urgent?` <span title="Urgent for: ${String(i.urgentParties.join(', ')).replace(/"/g,'&quot;')}" style="background:#dc2626;color:#fff;font-size:8.5px;font-weight:800;letter-spacing:.03em;border-radius:3px;padding:0 4px;margin-left:3px">URGENT</span>`:''}</span><span style="display:flex;align-items:center;gap:5px;flex:none">${amt}${ctrl}</span></div>`;
     }).join('');
     const titleInner = prodView==='partygrid'
       ? `<label style="display:flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" ${pwExcludedParties.has(key)?'':'checked'} onchange="pwTogglePartyPrint('${key.replace(/'/g,"\\'")}')" style="width:13px;height:13px;cursor:pointer;flex:none"><span>${key}</span></label>`
@@ -7268,8 +7291,8 @@ function renderProductionInner(){
     } else {
       body=lines+`<div style="font-size:11px;display:flex;justify-content:space-between;border-top:1.5px solid #f0f0f0;margin-top:3px;padding:3px 9px 0;background:#fffbeb;margin-left:-9px;margin-right:-9px"><b>Total</b><b>${g.total.toFixed(2)}</b></div>`;
     }
-    return `<div style="border:${prodView==='partygrid'&&pFlags[key]&&pFlags[key].urgent?'2px solid #dc2626':'1px solid '+cardBorder};border-radius:8px;padding:6px 9px;background:${cardBg}${prodView==='partygrid'&&pwExcludedParties.has(key)?';opacity:0.45':''}">
-      <div style="font-weight:700;font-size:12px;border-bottom:1.5px solid #f0f0f0;padding-bottom:3px;margin-bottom:3px;display:flex;align-items:center;justify-content:space-between;gap:6px">${titleInner}${prodView==='partygrid'&&pFlags[key]&&pFlags[key].urgent?'<span style="background:#dc2626;color:#fff;font-size:9.5px;font-weight:800;letter-spacing:.04em;border-radius:4px;padding:1px 6px;flex:none">URGENT</span>':''}</div>
+    return `<div style="border:${(prodView==='partygrid'&&pFlags[key]&&pFlags[key].urgent)||(prodView==='shape'&&g.urgent)?'2px solid #dc2626':'1px solid '+cardBorder};border-radius:8px;padding:6px 9px;background:${cardBg}${prodView==='partygrid'&&pwExcludedParties.has(key)?';opacity:0.45':''}">
+      <div style="font-weight:700;font-size:12px;border-bottom:1.5px solid #f0f0f0;padding-bottom:3px;margin-bottom:3px;display:flex;align-items:center;justify-content:space-between;gap:6px">${titleInner}${(prodView==='partygrid'&&pFlags[key]&&pFlags[key].urgent)||(prodView==='shape'&&g.urgent)?'<span style="background:#dc2626;color:#fff;font-size:9.5px;font-weight:800;letter-spacing:.04em;border-radius:4px;padding:1px 6px;flex:none">URGENT</span>':''}</div>
       ${prodView==='partygrid'&&pFlags[key]&&pFlags[key].remarks.length?`<div style="font-size:10.5px;color:#92400e;background:#fffbeb;border-radius:4px;padding:2px 6px;margin-bottom:3px">${pFlags[key].remarks.map(r=>`📝 ${String(r.text).replace(/&/g,'&amp;').replace(/</g,'&lt;')}`).join('<br>')}</div>`:''}
       ${body}
     </div>`;
