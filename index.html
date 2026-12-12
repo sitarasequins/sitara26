@@ -2255,6 +2255,21 @@ function invNumLabel(n){return 'INV-'+String(n).padStart(4,'0');}
 function today(){return new Date().toISOString().split('T')[0];}
 function totalAmt(o){return o.items.reduce((s,i)=>s+(parseFloat(i.kg||0)*parseFloat(i.price||0)),0);}
 function normalizeStr(s){return s.trim();}
+// Same-name key: ignores capitals, spaces, dots, commas, dashes, underscores and quote marks
+// ("BG 5" = "bg5" = "BG5." ; "4 N" = "4n"). "+" and "/" still count: OG100+ ≠ OG100, 10/1 ≠ 101.
+function nameKey(s){ return String(s||'').toLowerCase().replace(/[\s.,`'"_\-]+/g,''); }
+function sameName(a,b){ const k=nameKey(a); return !!k && k===nameKey(b); }
+// Existing colour (name or alias) / size for a typed value, else null
+function findColorName(v){ const k=nameKey(v); if(!k) return null; for(const c of colors){ if(nameKey(colorName(c))===k||(colorAlias(c)&&nameKey(colorAlias(c))===k)) return colorName(c); } return null; }
+function findShape(v){ const k=nameKey(v); if(!k) return null; return shapes.find(x=>nameKey(x)===k)||null; }
+// Put typed order/invoice lines onto the existing colour and size names; ask about names not in the lists
+function canonItems(items){
+  const nc=new Set(), ns=new Set();
+  items.forEach(i=>{ const c=findColorName(i.color); if(c) i.color=c; else nc.add(i.color);
+                     const z=findShape(i.shape); if(z) i.shape=z; else ns.add(i.shape); });
+  if(!nc.size&&!ns.size) return true;
+  return confirm('Not in your lists yet:'+(nc.size?'\n• Colour: '+[...nc].join(', '):'')+(ns.size?'\n• Size: '+[...ns].join(', '):'')+'\n\nCheck the spelling. Save anyway as new?');
+}
 function ciIncludes(arr,val){return arr.some(x=>x.toLowerCase()===val.toLowerCase().trim());}
 function closeModal(id){document.getElementById(id).classList.remove('open');if(id==='modal-order-view')ovOid=null;}
 function renderAll(){
@@ -2828,13 +2843,13 @@ function colorAlias(c){ return typeof c==='object'?c.alias||'':''; }
 // already exists as the other kind (e.g. can't create color "OG21" if "OG21" is
 // already someone else's alias, and can't alias to a name that's already a color).
 function colorConflict(name, excludeIdx){
-  const t=(name||'').trim().toLowerCase();
+  const t=nameKey(name);
   if(!t) return null;
   for(let i=0;i<colors.length;i++){
     if(excludeIdx!==undefined && i===excludeIdx) continue;
     const c=colors[i];
-    if(colorName(c).toLowerCase()===t) return {idx:i,type:'name'};
-    if(colorAlias(c).toLowerCase()===t) return {idx:i,type:'alias'};
+    if(nameKey(colorName(c))===t) return {idx:i,type:'name'};
+    if(colorAlias(c) && nameKey(colorAlias(c))===t) return {idx:i,type:'alias'};
   }
   return null;
 }
@@ -2960,7 +2975,7 @@ function addShape(){
   const inp=document.getElementById('new-shape');
   const v=normalizeStr(inp.value);
   if(!v)return;
-  if(ciIncludes(shapes,v)){alert('Shape already exists.');return;}
+  { const ex=findShape(v); if(ex){alert('Size already exists: '+ex);return;} }
   shapes.push(v.toLowerCase());
   deduplicateShapes();
   inp.value='';saveAll();renderCatalog();
@@ -3024,14 +3039,14 @@ function grpToggle(i,name){
 }
 function grpAdd(){
   const inp=document.getElementById('new-group'); const name=(inp.value||'').trim(); if(!name) return;
-  if(pwGroups().some(g=>g.name.toLowerCase()===name.toLowerCase())){ alert('Group already exists.'); return; }
+  { const ex=pwGroups().find(g=>sameName(g.name,name)); if(ex){ alert('Group already exists: '+ex.name); return; } }
   pwGroups().push({name,parties:[]}); inp.value='';
   if(savePricing('Group "'+name+'" added')){ renderParties(); renderGroupsAdmin(); }
 }
 function grpRename(i){
   const g=pwGroups()[i]; if(!g) return;
   const n=(prompt('New name for "'+g.name+'":',g.name)||'').trim(); if(!n||n===g.name) return;
-  if(pwGroups().some((x,j)=>j!==i&&x.name.toLowerCase()===n.toLowerCase())){ alert('Group already exists.'); return; }
+  { const ex=pwGroups().find((x,j)=>j!==i&&sameName(x.name,n)); if(ex){ alert('Group already exists: '+ex.name); return; } }
   g.name=n; if(savePricing('Group renamed')){ renderParties(); renderGroupsAdmin(); }
 }
 function grpDelete(i){
@@ -3084,9 +3099,10 @@ function renderParties(){
 }
 function addParty(){
   const inp=document.getElementById('new-party');
-  const name=normalizeStr(inp.value);
+  const name=partyClean(inp.value);
   if(!name)return;
-  if(parties.some(p=>p.name.toLowerCase()===name.toLowerCase())){alert('Party already exists.');return;}
+  { const ex=parties.find(p=>partyKey(p.name)===partyKey(name)); if(ex){alert('Party already exists: '+ex.name);return;} }
+  { const r=resolvePartyName(name); if(r!==name&&parties.some(p=>p.name===r)){alert('Using the existing party: '+r);return;} }
   const locInp=document.getElementById('new-party-loc');
   const loc=locInp?locInp.value.trim():'';
   const np={id:nextPaId++,name}; if(loc) np.location=loc;
@@ -3099,8 +3115,9 @@ function editPartyInline(id){
   const p=parties.find(x=>x.id===id);if(!p)return;
   const newName=prompt('Edit party name:',p.name);
   if(!newName||!newName.trim())return;
-  const name=normalizeStr(newName);
-  if(parties.some(x=>x.id!==id&&x.name.toLowerCase()===name.toLowerCase())){alert('Party already exists.');return;}
+  const name=partyClean(newName);
+  if(!name)return;
+  { const ex=parties.find(x=>x.id!==id&&partyKey(x.name)===partyKey(name)); if(ex){alert('Party already exists: '+ex.name);return;} }
   const old=p.name;
   p.name=name;
   try{ let ch=false; pwGroups().forEach(g=>{ const k=g.parties.indexOf(old); if(k>=0){ g.parties[k]=name; ch=true; } }); if(ch) savePricing('Groups updated'); }catch(e){}
@@ -3215,15 +3232,15 @@ function createAndPickCombo(uid,e){
   if(!val)return;
   const cls=drop._cls||'';
   if(cls==='color-combo'){
-    if(!colors.some(c=>colorName(c).toLowerCase()===val.toLowerCase())){
-      colors.push(val);
-      saveAll();
-    }
+    const ex=findColorName(val);
+    if(ex){ inp.value=ex; return; }          // already exists (or is an alias) — use it, no duplicate
+    colors.push(val);
+    saveAll();
   } else {
-    if(!shapes.some(s=>s.toLowerCase()===val.toLowerCase())){
-      shapes.push(val);
-      saveAll();
-    }
+    const ex=findShape(val);
+    if(ex){ inp.value=ex; return; }
+    shapes.push(val);
+    saveAll();
   }
   inp.value=val;
   drop.classList.remove('open');
@@ -3852,10 +3869,47 @@ function pwUrgentItems(){
   });
   return u;
 }
+// ── One party, one name ─────────────────────────────────────────────
+// Names are compared ignoring capitals, spaces and symbols, so "KP Groups Kolkata`",
+// "kp groups  kolkata" and "KP Groups Kolkata" are the same party. A typed name that
+// matches an existing one is replaced by the existing name; a near match (1–2 letters
+// different) asks first.
+function partyKey(n){ return String(n||'').toLowerCase().replace(/[^a-z0-9]/g,''); }
+function partyClean(n){ return String(n||'').replace(/\s+/g,' ').trim().replace(/^[\s`'".,;:~!_*\-]+|[\s`'".,;:~!_*\-]+$/g,'').trim(); }
+function partyLev(a,b){
+  const m=a.length,n=b.length; if(Math.abs(m-n)>2) return 9;
+  let prev=Array.from({length:n+1},(_,j)=>j);
+  for(let i=1;i<=m;i++){ const cur=[i]; for(let j=1;j<=n;j++) cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1)); prev=cur; }
+  return prev[n];
+}
+function partyKnownNames(){
+  const seen=new Set(), out=[];
+  const add=n=>{ if(n&&!seen.has(n)){ seen.add(n); out.push(n); } };
+  parties.forEach(p=>add(p.name));                        // Parties list first
+  orders.forEach(o=>add(o.party)); invoices.forEach(i=>add(i.party));
+  return out;
+}
+// Returns the name to save: an existing party's exact name when it is the same party.
+function resolvePartyName(typed){
+  const c=partyClean(typed); if(!c) return '';
+  const k=partyKey(c); if(!k) return c;
+  const names=partyKnownNames();
+  const listed=new Set(parties.map(p=>p.name));
+  const same=names.filter(n=>partyKey(n)===k);
+  if(same.length) return same.find(n=>listed.has(n)) || same.find(n=>partyClean(n)===n) || same[0];
+  if(k.length>=6){
+    let best=null, bd=9;
+    names.forEach(n=>{ const d=partyLev(k,partyKey(n)); if(d<bd||(d===bd&&listed.has(n)&&!listed.has(best))){ bd=d; best=n; } });
+    if(best&&bd<=2&&confirm('"'+c+'" looks like the existing party "'+best+'".\n\nOK = use "'+best+'"\nCancel = save "'+c+'" as a NEW party')) return best;
+  }
+  return c;
+}
 function saveOrder(){
-  const party=document.getElementById('f-party').value.trim();
+  const party=resolvePartyName(document.getElementById('f-party').value);
+  document.getElementById('f-party').value=party;
   const items=getItems();
   if(!party||!items.length)return;
+  if(!canonItems(items)) return;
   const dateVal=document.getElementById('f-date').value;
   const remark=(document.getElementById('f-remark').value||'').trim();
   const urgent=!!document.getElementById('f-urgent').checked;
@@ -4459,7 +4513,7 @@ function supAdd(){
   if(window._monitorReadOnly){ alert('Monitor mode is view only.'); return; }
   const S=sh(); const inp=document.getElementById('new-sup'), li=document.getElementById('new-sup-loc');
   const name=normalizeStr(inp.value); if(!name) return;
-  if(S.suppliers.some(x=>x.name.toLowerCase()===name.toLowerCase())){ alert('Supplier already exists.'); return; }
+  { const ex=S.suppliers.find(x=>sameName(x.name,name)); if(ex){ alert('Supplier already exists: '+ex.name); return; } }
   const sp={id:S.nextId++,name}; const loc=li?li.value.trim():''; if(loc) sp.location=loc;
   S.suppliers.push(sp); inp.value=''; if(li) li.value='';
   saveSheets('Supplier added'); renderSuppliers();
@@ -4469,7 +4523,7 @@ function supEdit(id){
   const S=sh(); const sp=S.suppliers.find(x=>x.id===id); if(!sp) return;
   const nn=prompt('Edit supplier name:',sp.name); if(!nn||!nn.trim()) return;
   const name=normalizeStr(nn);
-  if(S.suppliers.some(x=>x.id!==id&&x.name.toLowerCase()===name.toLowerCase())){ alert('Supplier already exists.'); return; }
+  { const ex=S.suppliers.find(x=>x.id!==id&&sameName(x.name,name)); if(ex){ alert('Supplier already exists: '+ex.name); return; } }
   const loc=prompt('Location (optional):',sp.location||''); if(loc===null) return;
   const old=sp.name; sp.name=name; if(loc.trim()) sp.location=loc.trim(); else delete sp.location;
   S.purchases.forEach(p=>{ if(p.supplier===old) p.supplier=name; });
@@ -5018,7 +5072,7 @@ function shLamPreview(){
 function shLamAdd(){
   if(window._monitorReadOnly) return;
   const S=sh(); const g=id=>document.getElementById(id); const err=g('shl-err');
-  const labour=g('shl-lab').value.trim(), sheet=shSheet(g('shl-sheet').value), rolls=parseFloat(g('shl-rolls').value), film=g('shl-film').value, kg=parseFloat(g('shl-kg').value), skg=parseFloat(g('shl-skg').value);
+  const labour=(n=>(n&&S.lam.map(r=>r.labour).find(x=>sameName(x,n)))||n)(g('shl-lab').value.trim()), sheet=(n=>(n&&shSheetMaterials().find(x=>sameName(x,n)))||n)(shSheet(g('shl-sheet').value)), rolls=parseFloat(g('shl-rolls').value), film=g('shl-film').value, kg=parseFloat(g('shl-kg').value), skg=parseFloat(g('shl-skg').value);
   if(!sheet){ err.textContent='Type or pick the sheet.'; return; }
   if(!(kg>0)){ err.textContent='Type the laminated kg received.'; return; }
   // sheet kg given typed → actual: sheet used = given, film used = laminated − given; else split by the Ratios film ratio
@@ -5107,7 +5161,7 @@ function shStageAdd(){
   if(!raw){ err.textContent='Type the sheet or film.'; return; }
   if(!(kg>=0)||g('shs-kg').value===''){ err.textContent='Type the counted kg (0 or more).'; return; }
   if(!/^20\d\d-\d\d-\d\d$/.test(d)){ err.textContent='Pick the count date.'; return; }
-  const m=k==='film'?raw:shSheet(raw);
+  const m=(n=>((k==='film'?shFilmNames():shSheetMaterials()).find(x=>sameName(x,n)))||n)(k==='film'?raw:shSheet(raw));
   if(k==='film'&&!shFilmNames().includes(m)&&!confirm('"'+m+'" is not a film in Ratios. Save anyway?')) return;
   sh().lcounts[shStageKey(k,m)]={kg,date:d}; saveSheets('Count saved'); renderSheets();
 }
@@ -6039,6 +6093,7 @@ function saveInvoice(){
   // Also check hidden backup field in case combo cleared
   let party=(pInput?pInput.value:'').trim();
   if(!party && window._lastSelectedParty) party=window._lastSelectedParty;
+  party=resolvePartyName(party); if(pInput&&party) pInput.value=party;   // same party = same name
   const date=document.getElementById('if-date').value;
   const items=getInvItems();
   const remarks=(document.getElementById('if-remarks').value||'').trim();
@@ -6047,6 +6102,7 @@ function saveInvoice(){
   const bags=parseInt(document.getElementById('if-bags').value||0)||0;
   if(!party||!items.length){alert('Select a party and add at least one item.');return;}
   if(!date){alert('Please select the invoice date.');return;}
+  if(!canonItems(items)) return;
   { const bad=invPriceProblems(party,items); if(bad.length){ alert('Check the rates:\n\n'+bad.join('\n')); return; } }
   let savedSerial=null;
   if(editInvId){
@@ -6560,7 +6616,7 @@ function pwNewGroup(){
   if(!t.length){ alert('Tick the parties for this group first, then press + New group.'); return; }
   const name=(prompt('Name for this group of '+t.length+' part'+(t.length>1?'ies':'y')+':')||'').trim();
   if(!name) return;
-  const gs=pwGroups(); const i=gs.findIndex(g=>g.name.toLowerCase()===name.toLowerCase());
+  const gs=pwGroups(); const i=gs.findIndex(g=>sameName(g.name,name));
   if(i>=0){ if(!confirm('"'+gs[i].name+'" already exists. Replace its parties with the '+t.length+' ticked now?')) return; gs[i].parties=t; }
   else gs.push({name, parties:t});
   savePricing('Group "'+name+'" saved'); renderProduction();
@@ -6577,6 +6633,7 @@ function pwRenameGroup(i){
   const n=(prompt('New name for "'+g.name+'" (leave empty to delete the group):',g.name)??null);
   if(n===null) return;
   if(!n.trim()){ if(confirm('Delete group "'+g.name+'"?')){ pwGroups().splice(i,1); savePricing('Group deleted'); renderProduction(); } return; }
+  { const ex=pwGroups().find((x,j)=>j!==i&&sameName(x.name,n)); if(ex){ alert('Group already exists: '+ex.name); return; } }
   g.name=n.trim(); savePricing('Group renamed'); renderProduction();
 }
 function pwRenderGroups(){
