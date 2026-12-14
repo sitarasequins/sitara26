@@ -5008,11 +5008,91 @@ function shAddMap(){
 // ---------- LAMINATION register + stage stock (un-laminated sheet / laminated sheet / film) ----------
 // Sheet goes to labour in rolls and comes back laminated, weighed in kg. Sheet used and film used
 // are worked out from the laminated kg with the film ratio in Ratios (sheet + film = laminated).
-let shLamDate=null, shLamLab='';
+let shLamDate=null, shLamLab='', shLamPasteOpen=false, shLamPasteText='', shLamPasteRows=null, shLamPasteFilm={};
+// "252 R 27.350" → {sheet:'252 R', kg:27.35}; a line with only kg (or ") repeats the sheet of the line above
+// Paste lines, two kinds:
+//  • 5 columns (comma or tab): code, rolls, sheet kg, film, laminated kg  → "252 R, 2, 50, Glass film, 61"
+//    (sheet kg may be empty = worked out from Ratios; film may be empty = the sheet's usual film; code empty = line above)
+//  • short: code and laminated kg → "252 R 27.350"; only a kg (or ") = the sheet of the line above
+function shLamParse(text){
+  const known=shSheetMaterials(), films=shFilmNames(); const rows=[]; let last='', lastFilm=null;
+  const findSheet=sh=>{ const ex=known.find(x=>sameName(x,sh)) || known.find(x=>sameName(x,shSheet(sh))); return {sheet:ex||shSheet(sh),known:!!ex}; };
+  const findFilm=f=>{ const k=nameKey(f); if(!k) return ''; if(/^(no|none|nofilm|-)$/.test(k)) return '-';
+    const exact=films.find(x=>nameKey(x)===k); if(exact) return exact;
+    const st=films.filter(x=>nameKey(x).startsWith(k)); if(st.length===1) return st[0]; if(st.length>1) return null;   // "glass" fits two films → ask
+    const part=films.filter(x=>nameKey(x).includes(k)); return part.length===1?part[0]:null; };   // "21" → "Glass 21 mic" (only if one film matches)
+  const num=v=>{ const n=parseFloat(String(v||'').replace(/kgs?$/i,'').trim()); return isFinite(n)?n:NaN; };
+  String(text||'').split(/\r?\n/).forEach((ln,i)=>{
+    const raw=ln.trim(); if(!raw) return;
+    const cols=ln.split(/\t|,/).map(x=>x.trim());
+    if(cols.length>=3){
+      if(cols.length!==5){ rows.push({line:i+1,text:raw,err:'needs 5 columns: code, rolls, sheet kg, film, laminated kg'}); return; }
+      let [code,rl,skg,fl,lam]=cols;
+      code=code.replace(/["“”]+/g,'').trim();
+      const ditto=!code;
+      if(ditto){ if(!last){ rows.push({line:i+1,text:raw,err:'no sheet'}); return; } code=last; }
+      const S2=findSheet(code); last=S2.sheet;
+      const kg=num(lam), rolls=rl===''?null:num(rl), given=skg===''?null:num(skg);
+      if(!(kg>0)){ rows.push({line:i+1,text:raw,sheet:S2.sheet,err:'no laminated kg'}); return; }
+      if(rolls!==null&&!(rolls>=0)){ rows.push({line:i+1,text:raw,sheet:S2.sheet,err:'rolls not a number'}); return; }
+      if(given!==null&&!(given>0)){ rows.push({line:i+1,text:raw,sheet:S2.sheet,err:'sheet kg not a number'}); return; }
+      let film=null; if(fl){ film=findFilm(fl); if(film===null){ rows.push({line:i+1,text:raw,sheet:S2.sheet,err:'film "'+fl+'" not found or fits more than one film — write it fully, e.g. Glass 21 mic'}); return; } if(film==='-') film=''; }
+      else if(ditto) film=lastFilm;                       // blank code + blank film = same as the line above
+      lastFilm=film;
+      rows.push({line:i+1,text:raw,sheet:S2.sheet,known:S2.known,kg,rolls,given,film,err:''});
+      return;
+    }
+    let t=ln.replace(/^\s*\d+\s*[).:-]\s+(?=\S)/,'').trim();      // drop a leading serial "12) " / "12. "
+    const m=t.match(/(\d+(?:\.\d+)?)\s*(?:kgs?)?\s*$/i);
+    if(!m){ rows.push({line:i+1,text:raw,err:'no kg'}); return; }
+    const kg=parseFloat(m[1]);
+    let sh=t.slice(0,m.index).replace(/[→>()\[\]]/g,' ').replace(/["“”,]+/g,' ').replace(/\s+/g,' ').trim();
+    if(!sh){ if(!last){ rows.push({line:i+1,text:raw,err:'no sheet'}); return; } sh=last; }
+    const S2=findSheet(sh); last=S2.sheet;
+    lastFilm=null;
+    rows.push({line:i+1,text:raw,sheet:S2.sheet,kg,rolls:1,given:null,film:null,known:S2.known,err:kg>0?'':'kg is 0'});
+  });
+  return rows;
+}
+function shLamPasteCheck(){
+  const ta=document.getElementById('shl-paste'); shLamPasteText=ta?ta.value:'';
+  const rows=shLamParse(shLamPasteText); shLamPasteRows=rows;
+  const el=document.getElementById('shl-pv'); if(!el) return;
+  if(!rows.length){ el.innerHTML='<div class="sh-note">Nothing to add.</div>'; return; }
+  const ok=rows.filter(r=>!r.err), bad=rows.filter(r=>r.err), unk=[...new Set(ok.filter(r=>!r.known).map(r=>r.sheet))];
+  const rowFilm=r=>r.film!==null&&r.film!==undefined?r.film:shLamPasteFilm[r.sheet];
+  const by={}; ok.forEach(r=>{ const x=by[r.sheet]=by[r.sheet]||{n:0,rolls:0,kg:0,given:0,films:new Set(),needPick:false};
+    x.n++; x.rolls+=r.rolls||0; x.kg+=r.kg; if(r.given) x.given+=r.given; if(r.film!==null&&r.film!==undefined) x.films.add(r.film||'No film'); else x.needPick=true; });
+  const tot=ok.reduce((a,r)=>a+r.kg,0), totR=ok.reduce((a,r)=>a+(r.rolls||0),0), totG=ok.reduce((a,r)=>a+(r.given||0),0);
+  const films=shFilmNames();
+  Object.keys(by).forEach(s=>{ if(!(s in shLamPasteFilm)) shLamPasteFilm[s]=shFilmForSheet(s); });
+  const fsel=s=>`<select onchange="shLamPasteFilm[this.dataset.s]=this.value" data-s="${shEsc(s)}" style="font-size:12px;padding:2px 4px"><option value="">No film</option>${films.map(f=>`<option value="${shEsc(f)}"${shLamPasteFilm[s]===f?' selected':''}>${shEsc(f)}</option>`).join('')}</select>`;
+  el.innerHTML=`<table class="sh-table" style="margin-top:6px;max-width:640px"><tr><th>Sheet</th><th>Film</th><th class="n">Lines</th><th class="n">Rolls</th><th class="n">Sheet kg</th><th class="n">Laminated kg</th></tr>
+    ${Object.entries(by).map(([s,x])=>`<tr><td><b>${shEsc(s)}</b>${unk.includes(s)?' <span style="color:#b91c1c;font-size:11px">not in your sheet list</span>':''}</td><td>${[...x.films].map(shEsc).join(', ')}${x.films.size&&x.needPick?'<br>':''}${x.needPick?fsel(s):''}</td><td class="n">${x.n}</td><td class="n">${x.rolls||''}</td><td class="n">${x.given?shF2(x.given):'<span class="sh-note">by ratio</span>'}</td><td class="n">${shF2(x.kg)}</td></tr>`).join('')}
+    <tr class="tot"><td>Total</td><td></td><td class="n">${ok.length}</td><td class="n">${totR||''}</td><td class="n">${totG?shF2(totG):''}</td><td class="n">${shF2(tot)}</td></tr></table>
+    ${bad.length?`<div class="sh-note" style="color:#b91c1c">Skipped: ${bad.map(r=>'line '+r.line+' ('+shEsc(r.err)+')').join(', ')}</div>`:''}
+    <div class="sh-bar"><span class="sh-note">Date <b>${shD(shLamDate||today())}</b> · Labour <b>${shEsc((document.getElementById('shl-lab')||{}).value||'—')}</b></span>
+    <button class="btn btn-sm btn-primary" onclick="shLamPasteAdd()">Add ${ok.length} line(s)</button></div>`;
+}
+function shLamPasteAdd(){
+  if(window._monitorReadOnly) return;
+  const S=sh(); const rows=(shLamPasteRows||[]).filter(r=>!r.err); if(!rows.length) return;
+  const unk=[...new Set(rows.filter(r=>!r.known).map(r=>r.sheet))];
+  if(unk.length&&!confirm('Not in your sheet list: '+unk.join(', ')+'\nAdd them anyway?')) return;
+  const labRaw=((document.getElementById('shl-lab')||{}).value||'').trim();
+  const labour=(labRaw&&S.lam.map(r=>r.labour).find(x=>sameName(x,labRaw)))||labRaw;
+  const d=shLamDate||today();
+  rows.forEach(r=>{ const film=(r.film!==null&&r.film!==undefined)?r.film:((r.sheet in shLamPasteFilm)?shLamPasteFilm[r.sheet]:shFilmForSheet(r.sheet));
+    const x=r.given>0?{sheetKg:r.given,filmKg:Math.max(0,r.kg-r.given)}:shLamSplit(r.kg,film);
+    S.lam.push({id:S.nextId++, date:d, labour, sheet:r.sheet, rolls:r.rolls>0?r.rolls:null, givenKg:r.given>0?r.given:null, film, kg:r.kg, sheetKg:Math.round(x.sheetKg*1000)/1000, filmKg:Math.round(x.filmKg*1000)/1000}); });
+  shLamLab=labour; shLamPasteText=''; shLamPasteRows=null; shLamPasteFilm={};
+  saveSheets(rows.length+' line(s) added'); renderSheets();
+}
 function shFilmNames(){ const S=sh(); return [...new Set(shFams().map(f=>S.films[f]&&S.films[f].film).filter(Boolean))]; }
 function shFilmPer(film){ const S=sh(); for(const f of shFams()){ const x=S.films[f]; if(x&&x.film===film&&parseFloat(x.per100)>0) return parseFloat(x.per100); } return 0; }
-function shFilmForSheet(sheet){ // the film normally used on this sheet (from Map families)
+function shFilmForSheet(sheet){ // the film used last time on this sheet in Lamination, else from Map families
   const S=sh(); const cnt={}; const t=shSheet(sheet); if(!t) return '';
+  for(let i=S.lam.length-1;i>=0;i--){ const r=S.lam[i]; if(r.film && sameName(shSheet(r.sheet),t)) return r.film; }
   Object.entries(S.map).forEach(([k,v])=>{ if(!v||shSheet(v.sheet)!==t) return;
     const fam=v.fam||((k.toUpperCase().match(/^(OG|DD|TG)\s*\d/)||[])[1]||''); const fl=fam&&S.films[fam]&&S.films[fam].film; if(fl) cnt[fl]=(cnt[fl]||0)+1; });
   const b=Object.entries(cnt).sort((a,b)=>b[1]-a[1])[0]; return b?b[0]:'';
@@ -5048,17 +5128,35 @@ function shVLam(){
       <input id="shl-kg" class="sh-num" type="number" min="0" step="0.01" placeholder="Laminated kg" style="width:110px" oninput="shLamPreview()" onkeydown="if(event.key==='Enter')shLamAdd()">
       <button class="btn btn-sm btn-primary" onclick="shLamAdd()">Add</button>
       <span class="sh-note" id="shl-prev"></span></div>
-    <div class="sh-note" id="shl-err" style="color:#b91c1c"></div></div>
+    <div class="sh-note" id="shl-err" style="color:#b91c1c"></div>
+    <details style="margin-top:8px"${shLamPasteOpen?' open':''} ontoggle="shLamPasteOpen=this.open"><summary style="cursor:pointer;font-weight:600;font-size:13px">📋 Paste a list</summary>
+      <div class="sh-note" style="margin:4px 0">One line each, 5 columns with commas (or tabs from Excel): <b>code, rolls, sheet kg, film, laminated kg</b> — e.g. <b>252 R, 2, 50, Glass film, 61</b>. Leave sheet kg empty to work it out from Ratios, film empty for the sheet's usual film; leave code empty to repeat the sheet (and film) of the line above. Short lines also work: <b>252 R 27.350</b> (1 roll). Date and labour are taken from above.</div>
+      <textarea id="shl-paste" rows="8" style="width:100%;max-width:520px;font-family:monospace;font-size:12px;padding:6px;border:1.5px solid #ddd;border-radius:8px;box-sizing:border-box" placeholder="252 R, 2, 50, Glass film, 61&#10;240 R, 1, , Glass film, 24.600&#10;DV 4, 3, 70, Devdas, 80.5&#10;, 1, , , 27.400">${shEsc(shLamPasteText)}</textarea>
+      <div class="sh-bar"><button class="btn btn-sm" onclick="shLamPasteCheck()">Check list</button></div>
+      <div id="shl-pv"></div></details></div>
   <div class="sh-card"><b>Laminated on ${shD(d)}</b>
     <div class="sh-scroll"><table class="sh-table" style="margin-top:8px">
-    <tr><th>Labour</th><th>Sheet</th><th class="n">Rolls</th><th>Film</th><th class="n">Laminated kg</th><th class="n">Sheet used</th><th class="n">Film used</th><th></th></tr>
-    ${day.map(r=>`<tr><td>${shEsc(r.labour||'')}</td><td><b>${shEsc(r.sheet)}</b></td><td class="n">${r.rolls||''}</td><td>${shEsc(r.film||'—')}</td><td class="n">${shF2(r.kg)}</td><td class="n">${shF2(r.sheetKg)}${r.givenKg?'':'<div class="sh-note">by ratio</div>'}</td><td class="n">${shF2(r.filmKg)}${r.givenKg?'':'<div class="sh-note">by ratio</div>'}</td>
-      <td><button class="btn btn-sm btn-danger" onclick="shLamDel(${r.id})">✕</button></td></tr>`).join('')||'<tr><td colspan="8" class="sh-muted">Nothing entered for this date.</td></tr>'}
-    ${day.length?`<tr class="tot"><td>Day total</td><td></td><td class="n">${T.rolls||''}</td><td></td><td class="n">${shF2(T.kg)}</td><td class="n">${shF2(T.sk)}</td><td class="n">${shF2(T.fk)}</td><td></td></tr>`:''}
-    </table></div></div>
+    <tr><th>Labour</th><th>Sheet</th><th class="n">Rolls given</th><th>Film</th><th class="n">Sheet kg</th><th class="n">Laminated kg</th><th class="n">Film used kg<div style="font-weight:400;text-transform:none">laminated − sheet</div></th><th class="n">Film %</th><th></th></tr>
+    ${day.map(r=>`<tr><td>${shEsc(r.labour||'')}</td><td><b>${shEsc(r.sheet)}</b></td><td class="n">${r.rolls||''}</td><td>${shEsc(r.film||'—')}</td><td class="n">${shF2(r.sheetKg)}${r.givenKg?'':'<div class="sh-note">by ratio</div>'}</td><td class="n">${shF2(r.kg)}</td><td class="n">${shF2(r.filmKg)}${r.givenKg?'':'<div class="sh-note">by ratio</div>'}</td><td class="n">${r.givenKg&&r.sheetKg>0?`<b>${(100*r.filmKg/r.sheetKg).toFixed(1)}%</b>`:'<span class="sh-muted">—</span>'}</td>
+      <td><button class="btn btn-sm btn-danger" onclick="shLamDel(${r.id})">✕</button></td></tr>`).join('')||'<tr><td colspan="9" class="sh-muted">Nothing entered for this date.</td></tr>'}
+    ${day.length?`<tr class="tot"><td>Day total</td><td></td><td class="n">${T.rolls||''}</td><td></td><td class="n">${shF2(T.sk)}</td><td class="n">${shF2(T.kg)}</td><td class="n">${shF2(T.fk)}</td><td class="n">${shLamPct(day)}</td><td></td></tr>`:''}
+    </table></div>
+    ${shLamByFilm(day)}</div>
   ${days.length?`<div class="sh-card"><b>Earlier days</b>
-    <table class="sh-table" style="margin-top:8px;max-width:720px"><tr><th>Date</th><th class="n">Entries</th><th class="n">Rolls</th><th class="n">Laminated kg</th><th class="n">Sheet used</th><th class="n">Film used</th></tr>
-    ${days.map(([dt,x])=>`<tr style="cursor:pointer${dt===d?';background:#eff6ff':''}" onclick="shLamDate='${dt}';renderSheets()"><td>${shD(dt)}</td><td class="n">${x.n}</td><td class="n">${x.rolls||''}</td><td class="n">${shF2(x.kg)}</td><td class="n">${shF2(x.sk)}</td><td class="n">${shF2(x.fk)}</td></tr>`).join('')}</table></div>`:''}`;
+    <table class="sh-table" style="margin-top:8px;max-width:760px"><tr><th>Date</th><th class="n">Entries</th><th class="n">Rolls given</th><th class="n">Sheet kg</th><th class="n">Laminated kg</th><th class="n">Film used kg</th><th class="n">Film %</th></tr>
+    ${days.map(([dt,x])=>`<tr style="cursor:pointer${dt===d?';background:#eff6ff':''}" onclick="shLamDate='${dt}';renderSheets()"><td>${shD(dt)}</td><td class="n">${x.n}</td><td class="n">${x.rolls||''}</td><td class="n">${shF2(x.sk)}</td><td class="n">${shF2(x.kg)}</td><td class="n">${shF2(x.fk)}</td><td class="n">${shLamPct(S.lam.filter(r=>r.date===dt))}</td></tr>`).join('')}</table></div>`:''}`;
+}
+// Film % = film used (laminated − sheet) / sheet, only from lines where the sheet kg was weighed (not by ratio)
+function shLamPct(rows){
+  const w=rows.filter(r=>r.givenKg>0); if(!w.length) return '<span class="sh-muted">—</span>';
+  const sk=w.reduce((a,r)=>a+r.sheetKg,0), fk=w.reduce((a,r)=>a+r.filmKg,0);
+  return '<b>'+(sk>0?(100*fk/sk).toFixed(1):'0.0')+'%</b>'+(w.length<rows.length?'<div class="sh-note">weighed lines only</div>':'');
+}
+function shLamByFilm(rows){
+  const w=rows.filter(r=>r.givenKg>0); if(!w.length) return '';
+  const by={}; w.forEach(r=>{ const k=r.film||'No film'; const x=by[k]=by[k]||{sk:0,kg:0,fk:0}; x.sk+=r.sheetKg; x.kg+=r.kg; x.fk+=r.filmKg; });
+  return `<table class="sh-table cmp" style="margin-top:10px;max-width:560px"><tr><th>By film</th><th class="n">Sheet kg</th><th class="n">Laminated kg</th><th class="n">Film used kg</th><th class="n">Film %</th><th class="n">Ratios now</th></tr>
+    ${Object.entries(by).map(([f,x])=>{ const per=shFilmPer(f); return `<tr><td>${shEsc(f)}</td><td class="n">${shF2(x.sk)}</td><td class="n">${shF2(x.kg)}</td><td class="n">${shF2(x.fk)}</td><td class="n"><b>${x.sk>0?(100*x.fk/x.sk).toFixed(1):'0.0'}%</b></td><td class="n">${per?per+'%':'<span class="sh-muted">not set</span>'}</td></tr>`; }).join('')}</table>`;
 }
 function shLamPick(m){ const i=document.getElementById('shl-sheet'); if(!i) return; i.value=m; shLamFilm(); const r=document.getElementById('shl-rolls'); if(r) r.focus(); }
 function shLamFilm(){ const i=document.getElementById('shl-sheet'), f=document.getElementById('shl-film'); if(!i||!f) return; const fl=shFilmForSheet(i.value); if(fl) f.value=fl; shLamPreview(); }
