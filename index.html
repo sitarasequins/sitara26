@@ -4652,6 +4652,8 @@ const shLM=(l,m)=>{ const L=parseFloat(l), M=parseFloat(m); return (L>0&&M>0)?(L
 function shColKey(typed){ const t=String(typed||'').trim(); if(!t) return ''; const r=shItemResolve(t); return shSheet(r?r.material:t); }
 function shPOKey(sup,len,mic,key){ return String(sup||'').trim().toLowerCase()+'|'+shLM(len,mic)+'|'+shSheet(key); }
 function shPODesc(l){ return (shLM(l.len,l.mic)||'?')+' '+String(l.color||'').trim(); }
+function shPOTol(){ const v=parseFloat(sh().poTol); return isFinite(v)&&v>=0?v:10; }   // % short that still counts as complete
+function shSetPOTol(v){ if(window._monitorReadOnly) return; const n=parseFloat(v); if(!(n>=0&&n<=50)){ alert('Enter 0 to 50'); renderSheets(); return; } sh().poTol=n; saveSheets('PO short limit'); renderSheets(); }
 function shPOAlloc(excludeBillId){
   const S=sh(); const lines=[];
   S.pos.forEach(po=>(po.lines||[]).forEach(l=>{ const kg=parseFloat(l.kg)||0;
@@ -4664,7 +4666,9 @@ function shPOAlloc(excludeBillId){
   rec.sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id);
   rec.forEach(r=>{ let left=r.kg; for(const x of (byK[r.k]||[])){ if(left<=0.0001) break; if((x.po.date||'')>r.date) continue;
     const room=x.cap-x.recd; if(room<=0.0001) continue; const t=Math.min(room,left); x.recd+=t; left-=t; } });
-  lines.forEach(x=>{ x.pending=x.l.closed?0:Math.max(0,(parseFloat(x.l.kg)||0)-x.recd); if(x.pending<0.005) x.pending=0; });
+  const tol=shPOTol();
+  lines.forEach(x=>{ x.pending=x.l.closed?0:Math.max(0,(parseFloat(x.l.kg)||0)-x.recd); if(x.pending<0.005) x.pending=0;
+    x.short=0; if(x.pending>0&&x.recd>0.005&&x.pending<=(parseFloat(x.l.kg)||0)*tol/100+0.0001){ x.short=x.pending; x.pending=0; } });   // small short supply → treat as complete
   const byLine={}; lines.forEach(x=>byLine[x.l.id]=x);
   return {lines,byK,byLine};
 }
@@ -4820,8 +4824,8 @@ function shVPO(){
       <td>${l.legacy?'<span class="sh-note">old entry</span>':`<input id="po-item-${i}" list="msh-dl" value="${shEsc(l.typed)}" placeholder="Search Master: 162 R or 1000x25" style="width:280px" onchange="shPOItem(${i},this.value)" onkeydown="if(event.key==='Enter')this.blur()">`}</td>
       <td class="sh-desc">${m?shEsc(shLM(m.len,m.mic)+' '+shMName(m))+(m.color?` <span class="sh-note" style="font-weight:400">${shEsc(m.color)}</span>`:''):(l.legacy?shEsc(shPODesc(l)):(l.typed?'<span class="sh-neg" style="font-weight:400">not in Master</span>':''))}</td>
       <td class="n"><input class="sh-num" id="po-kg-${i}" type="number" min="0" step="0.01" value="${l.kg}" oninput="shPO.lines[${i}].kg=this.value;shPODraw()"></td>
-      ${B.id?`<td class="n">${x?shF2(x.recd):''}</td><td class="n">${l.closed?'<span class="sh-st done">Closed</span>':(x?`<b class="${x.pending>0?'sh-neg':'sh-pos'}">${shF2(x.pending)}</b>`:'')}</td>`:''}
-      <td style="white-space:nowrap">${l.closed?`<button class="btn btn-sm" onclick="shPO.lines[${i}].closed=false;delete shPO.lines[${i}].closedKg;renderSheets()">Reopen</button> `:''}${B.lines.length>1?`<button class="btn btn-sm btn-danger" onclick="shPO.lines.splice(${i},1);renderSheets()">✕</button>`:''}</td></tr>
+      ${B.id?`<td class="n">${x?shF2(x.recd):''}</td><td class="n">${l.closed?(l.cancelled?'<span class="sh-st" style="background:#fee2e2;color:#b91c1c">Cancelled</span>':'<span class="sh-st done">Closed</span>'):(x?(x.short?`<span class="sh-st done" title="Short ${shF2(x.short)} kg — counted as complete">Short ${shF2(x.short)}</span>`:`<b class="${x.pending>0?'sh-neg':'sh-pos'}">${shF2(x.pending)}</b>`):'')}</td>`:''}
+      <td style="white-space:nowrap">${l.closed?`<button class="btn btn-sm" onclick="shPO.lines[${i}].closed=false;delete shPO.lines[${i}].closedKg;delete shPO.lines[${i}].cancelled;renderSheets()">Reopen</button> `:''}${B.lines.length>1?`<button class="btn btn-sm btn-danger" onclick="shPO.lines.splice(${i},1);renderSheets()">✕</button>`:''}</td></tr>
       ${cross?`<tr><td></td><td colspan="${cols}"><div class="sh-caution"><b>⚠ Cross order.</b> ${shEsc(m?shMName(m):'')} is given to <b>${shEsc(cross.join(', '))}</b>, not ${shEsc(B.supplier)}.
         <button class="btn btn-sm" style="margin-left:8px" onclick="shPO.lines[${i}].ok=true;renderSheets()">Order anyway</button>
         <button class="btn btn-sm btn-danger" onclick="${B.lines.length>1?`shPO.lines.splice(${i},1)`:`shPO.lines[${i}]=shNewPOLine()`};renderSheets()">Remove line</button></div></td></tr>`:''}`; }).join('')}
@@ -4833,7 +4837,7 @@ function shVPO(){
   <div class="sh-scroll"><table class="sh-table"><tr><th>Date</th><th>PO</th><th>Supplier</th><th>Items</th><th class="n">Kg</th><th class="n">Pending</th><th>Status</th><th></th></tr>
     ${rows.map(p=>{ const kg=(p.lines||[]).reduce((a,l)=>a+(parseFloat(l.kg)||0),0); const pend=(p.lines||[]).reduce((a,l)=>a+(A.byLine[l.id]?A.byLine[l.id].pending:0),0); const st=shPOStatus(p,A);
       return `<tr><td>${shD(p.date)}</td><td><b>${shEsc(p.poNo)}</b></td><td><b>${shEsc(p.supplier)}</b></td>
-      <td>${(p.lines||[]).map(l=>`<span class="sh-pill">${shEsc(shPODesc(l))} · ${shF2(parseFloat(l.kg)||0)}${l.closed?' · closed':''}</span>`).join('')}${p.note?` <span class="sh-note">${shEsc(p.note)}</span>`:''}</td>
+      <td>${(p.lines||[]).map(l=>`<span class="sh-pill">${shEsc(shPODesc(l))} · ${shF2(parseFloat(l.kg)||0)}${l.closed?(l.cancelled?' · cancelled':' · closed'):''}</span>`).join('')}${p.note?` <span class="sh-note">${shEsc(p.note)}</span>`:''}</td>
       <td class="n">${shF2(kg)}</td><td class="n">${pend>0?`<b class="sh-neg">${shF2(pend)}</b>`:'0.00'}</td><td><span class="sh-st ${st[0]}">${st[1]}</span></td>
       <td style="white-space:nowrap"><button class="btn btn-sm" onclick="shEditPO(${p.id})">Edit</button> <button class="btn btn-sm" onclick="shPrintPO(${p.id})">Print</button> <button class="btn btn-sm btn-danger" onclick="shDelPO(${p.id})">Delete</button></td></tr>`; }).join('')||'<tr><td colspan="8" class="sh-muted" style="padding:16px;text-align:center">No POs yet.</td></tr>'}
   </table></div></div>`;
@@ -4869,7 +4873,7 @@ function shSavePO(){
     lines:lines.map(l=>{ const m=shMById(l.mid);
       const o=l.legacy?{id:l.id,len:l.len,mic:l.mic,color:l.color,key:l.key}:{id:l.id!=null?l.id:S.nextId++, mid:m.id, len:m.len, mic:m.mic, color:shMName(m), key:shMName(m)};
       if(o.id==null) o.id=S.nextId++; o.kg=parseFloat(l.kg);
-      if(l.ok) o.ok=true; if(l.closed){ o.closed=true; o.closedKg=parseFloat(l.closedKg)||0; } return o; })};
+      if(l.ok) o.ok=true; if(l.closed){ o.closed=true; o.closedKg=parseFloat(l.closedKg)||0; if(l.cancelled) o.cancelled=true; } return o; })};
   const ix=S.pos.findIndex(p=>p.id===po.id); if(ix>=0) S.pos[ix]=po; else S.pos.push(po);
   shPO=null; saveSheets('PO saved'); renderSheets();
 }
@@ -4894,27 +4898,33 @@ function shDelPO(id){
 function shPOClose(lineId){
   if(window._monitorReadOnly) return;
   const S=sh(); const A=shPOAlloc(null); const x=A.byLine[lineId]; if(!x) return;
-  if(!confirm('Close '+x.po.poNo+' · '+shPODesc(x.l)+'?\n\nPending '+shF2(x.pending)+' kg will be dropped (received '+shF2(x.recd)+' kg stays).')) return;
-  x.l.closed=true; x.l.closedKg=Math.round(x.recd*100)/100; saveSheets('PO line closed'); renderSheets();
+  const cancel=x.recd<=0.005;
+  if(!confirm(cancel?('Cancel '+x.po.poNo+' · '+shPODesc(x.l)+' · '+shF2(parseFloat(x.l.kg)||0)+' kg?\n\nNothing received yet. The whole line will be cancelled (you can Reopen it from the PO).')
+                    :('Close '+x.po.poNo+' · '+shPODesc(x.l)+'?\n\nPending '+shF2(x.pending)+' kg will be dropped (received '+shF2(x.recd)+' kg stays).'))) return;
+  x.l.closed=true; x.l.closedKg=Math.round(x.recd*100)/100; if(cancel) x.l.cancelled=true; else delete x.l.cancelled; saveSheets('PO line closed'); renderSheets();
 }
 function shVPOPending(){
   const q=shFilter.trim().toUpperCase(); const A=shPOAlloc(null);
-  let rows=A.lines.filter(x=>x.pending>0);
+  let rows=A.lines.filter(x=>x.pending>0); const shorts=A.lines.filter(x=>x.short>0);
   if(q) rows=rows.filter(x=>(x.po.supplier||'').toUpperCase().includes(q)||(x.po.poNo||'').toUpperCase().includes(q)||shPODesc(x.l).toUpperCase().includes(q));
   const groups={}; rows.forEach(x=>(groups[x.po.supplier]=groups[x.po.supplier]||[]).push(x));
   const names=Object.keys(groups).sort((a,b)=>a.localeCompare(b));
   const T=rows.reduce((a,x)=>({o:a.o+(parseFloat(x.l.kg)||0),r:a.r+x.recd,p:a.p+x.pending}),{o:0,r:0,p:0});
   const age=d=>{ if(!d) return ''; const n=Math.floor((Date.parse(today())-Date.parse(d))/864e5); return n>0?n+' d':'today'; };
-  return `<div class="sh-info">Pending = PO qty − received. Received comes from Purchase entries that have Length + Mic, matched to the oldest open PO of the same supplier, length, mic and colour. Click <b>Close</b> when a supplier sends short and you don't want the rest.</div>
-  <div class="sh-card"><div class="sh-bar" style="margin-top:0">${shFilterBox('Supplier, PO no. or item')}<span class="sh-note">${rows.length} line(s) pending</span></div>
+  return `<div class="sh-info">Pending = PO qty − received. Received comes from Purchase entries that have Length + Mic, matched to the oldest open PO of the same supplier, length, mic and colour. Click <b>Close</b> when a supplier sends short and you don't want the rest, or <b>Cancel</b> for a line where nothing has come yet.</div>
+  <div class="sh-card"><div class="sh-bar" style="margin-top:0">${shFilterBox('Supplier, PO no. or item')}<span class="sh-note">${rows.length} line(s) pending</span>
+    <span class="sh-note" style="margin-left:auto">Short supply up to <input type="number" min="0" max="50" step="1" value="${shPOTol()}" onchange="shSetPOTol(this.value)" style="width:52px;padding:2px 4px"> % counts as complete${shorts.length?` · <a href="#" onclick="document.getElementById('sh-pshort').open=!document.getElementById('sh-pshort').open;return false">${shorts.length} line(s) removed</a>`:''}</span></div>
   <div class="sh-scroll"><table class="sh-table"><tr><th>PO</th><th>Date</th><th>Age</th><th>Description</th><th class="n">Ordered</th><th class="n">Recd.</th><th class="n">Pending</th><th></th></tr>
     ${names.map(n=>{ const g=groups[n]; const gp=g.reduce((a,x)=>a+x.pending,0);
       return `<tr><td colspan="6" style="background:#f5f7fb"><b>${shEsc(n)}</b></td><td class="n" style="background:#f5f7fb"><b>${shF2(gp)}</b></td><td style="background:#f5f7fb"></td></tr>`+
       g.map(x=>`<tr><td><b>${shEsc(x.po.poNo)}</b></td><td>${shD(x.po.date)}</td><td class="sh-note">${age(x.po.date)}</td><td class="sh-desc">${shEsc(shPODesc(x.l))}</td>
         <td class="n">${shF2(parseFloat(x.l.kg)||0)}</td><td class="n">${shF2(x.recd)}</td><td class="n"><b class="sh-neg">${shF2(x.pending)}</b></td>
-        <td style="white-space:nowrap"><button class="btn btn-sm" onclick="shPOClose(${x.l.id})">Close</button> <button class="btn btn-sm" onclick="shEditPO(${x.po.id})">Edit</button></td></tr>`).join(''); }).join('')||'<tr><td colspan="8" class="sh-muted" style="padding:16px;text-align:center">Nothing pending.</td></tr>'}
+        <td style="white-space:nowrap">${x.recd>0.005?`<button class="btn btn-sm" onclick="shPOClose(${x.l.id})">Close</button>`:`<button class="btn btn-sm btn-danger" onclick="shPOClose(${x.l.id})">Cancel</button>`} <button class="btn btn-sm" onclick="shEditPO(${x.po.id})">Edit</button></td></tr>`).join(''); }).join('')||'<tr><td colspan="8" class="sh-muted" style="padding:16px;text-align:center">Nothing pending.</td></tr>'}
     <tr class="tot"><td colspan="4">Total</td><td class="n">${shF2(T.o)}</td><td class="n">${shF2(T.r)}</td><td class="n">${shF2(T.p)}</td><td></td></tr>
-  </table></div></div>`;
+  </table></div>
+  ${shorts.length?`<details id="sh-pshort" style="margin-top:8px"><summary class="sh-note" style="cursor:pointer">Short supply treated as complete (${shorts.length})</summary>
+    <table class="sh-table" style="max-width:720px"><tr><th>PO</th><th>Supplier</th><th>Description</th><th class="n">Ordered</th><th class="n">Recd.</th><th class="n">Short</th></tr>
+    ${shorts.map(x=>`<tr><td>${shEsc(x.po.poNo)}</td><td>${shEsc(x.po.supplier)}</td><td>${shEsc(shPODesc(x.l))}</td><td class="n">${shF2(parseFloat(x.l.kg)||0)}</td><td class="n">${shF2(x.recd)}</td><td class="n">${shF2(x.short)}</td></tr>`).join('')}</table></details>`:''}</div>`;
 }
 function shPrintPO(id){
   const p=sh().pos.find(x=>x.id===id); if(!p) return;
