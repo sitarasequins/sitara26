@@ -3911,6 +3911,7 @@ function saveOrder(){
   if(!party||!items.length)return;
   if(!canonItems(items)) return;
   const dateVal=document.getElementById('f-date').value;
+  if(dateLooksWrong(dateVal,editOid?((orders.find(x=>x.id===editOid)||{}).date):null)) return;
   const remark=(document.getElementById('f-remark').value||'').trim();
   const urgent=!!document.getElementById('f-urgent').checked;
   if(editOid){
@@ -6196,6 +6197,14 @@ function restoreOrderItem(oid,idx){
   saveAll(); renderOrders(); if(typeof renderProduction==='function') renderProduction();
   showSaveToast('Restored as pending');
 }
+// Ask before saving a date far from today (e.g. 2025 typed instead of 2026). Unchanged dates on an edit are not asked again.
+function dateLooksWrong(d,oldD){
+  if(!d||d===oldD) return false;
+  const t=Date.parse(today()), x=Date.parse(d); if(!isFinite(t)||!isFinite(x)) return false;
+  const days=Math.round((x-t)/864e5); if(Math.abs(days)<=7) return false;
+  const nice=new Date(x).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'});
+  return !confirm('Date is '+nice+' — '+Math.abs(days)+' days '+(days<0?'before':'after')+' today.\n\nIs this correct? (Check the year.)\n\nOK = save with this date · Cancel = go back and fix');
+}
 function saveInvoice(){
   const pInput=document.getElementById('if-party-input');
   // Also check hidden backup field in case combo cleared
@@ -6210,6 +6219,7 @@ function saveInvoice(){
   const bags=parseInt(document.getElementById('if-bags').value||0)||0;
   if(!party||!items.length){alert('Select a party and add at least one item.');return;}
   if(!date){alert('Please select the invoice date.');return;}
+  if(dateLooksWrong(date,editInvId?((invoices.find(x=>x.id===editInvId)||{}).date):null)) return;
   if(!canonItems(items)) return;
   { const bad=invPriceProblems(party,items); if(bad.length){ alert('Check the rates:\n\n'+bad.join('\n')); return; } }
   let savedSerial=null;
